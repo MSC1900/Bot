@@ -68,6 +68,7 @@ export default {
         const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
         const aiProviders = [
           env.GEMINI_API_KEY ? 'Gemini' : null,
+          env.DEEPSEEK_API_KEY ? 'DeepSeek' : null,
           env.OPENAI_API_KEY ? 'OpenAI' : null,
           env.ANTHROPIC_API_KEY ? 'Claude' : null,
           env.QWEN_API_KEY ? 'Qwen' : null
@@ -500,13 +501,53 @@ async function callGemini(apiKey, preferredModel, payload) {
   throw new Error(lastErr);
 }
 
+async function callDeepSeek(apiKey, preferredModel, payload) {
+  const key = String(apiKey || '').trim();
+  const models = [...new Set([preferredModel, 'deepseek-chat', 'deepseek-flash', 'deepseek-reasoner'].filter(Boolean))];
+  let lastErr = 'DeepSeek request failed';
+
+  for (const model of models) {
+    const res = await fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: AI_SYSTEM_PROMPT },
+          { role: 'user', content: JSON.stringify(payload) }
+        ]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+      if (res.status === 404 || res.status === 400) continue;
+      throw new Error(lastErr);
+    }
+    const txt = data.choices?.[0]?.message?.content || '';
+    const start = txt.indexOf('{');
+    const end = txt.lastIndexOf('}');
+    if (start === -1 || end === -1) {
+      lastErr = 'Invalid JSON from DeepSeek';
+      continue;
+    }
+    return JSON.parse(txt.slice(start, end + 1));
+  }
+  throw new Error(lastErr);
+}
+
 async function runMultiAiConsensus(env, detail) {
-  const hasAny = Boolean(env.GEMINI_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || env.QWEN_API_KEY);
+  const hasAny = Boolean(env.GEMINI_API_KEY || env.DEEPSEEK_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || env.QWEN_API_KEY);
   if (!hasAny) {
     return {
       configured: false,
       decision: 'NOT_CONFIGURED',
-      message: 'কোনো AI API Key (GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / QWEN_API_KEY) সেট করা নেই। ফ্রি GEMINI_API_KEY Cloudflare Secrets-এ যোগ করলেই ১-ট্যাপ AI যাচাই চালু হয়ে যাবে।'
+      message: 'কোনো AI API Key (GEMINI_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / QWEN_API_KEY) সেট করা নেই। Cloudflare Secrets-এ যেকোনো ১টি বা একাধিক Key যোগ করুন।'
     };
   }
 
@@ -530,6 +571,13 @@ async function runMultiAiConsensus(env, detail) {
       callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || 'gemini-3.5-flash-lite', payload)
         .then((r) => { results.gemini = r; })
         .catch((e) => { errors.gemini = e.message; })
+    );
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    tasks.push(
+      callDeepSeek(env.DEEPSEEK_API_KEY, env.DEEPSEEK_MODEL || 'deepseek-chat', payload)
+        .then((r) => { results.deepseek = r; })
+        .catch((e) => { errors.deepseek = e.message; })
     );
   }
   if (env.OPENAI_API_KEY) {
@@ -1681,17 +1729,23 @@ function renderDashboardHtml() {
           return;
         }
         box.className = 'advice-box ' + (d.decision === 'BUY' ? '' : d.decision === 'WATCH' ? 'warn' : 'danger');
-        const firstProv = Object.values(d.providers || {})[0];
+        const provEntries = Object.entries(d.providers || {});
+        const firstProv = d.providers?.gemini || provEntries[0]?.[1];
+        const voteLine = provEntries.map(([k, v]) => k.toUpperCase() + ': ' + v.decision + (v.score != null ? ' (' + v.score + ')' : '')).join(' • ');
         const errText = Object.entries(d.errors || {}).map(([k, v]) => k + ': ' + v).join(' | ');
         const fgTxt = d.fearGreed ? (' • Fear & Greed: ' + d.fearGreed.value + ' (' + d.fearGreed.classification + ')') : '';
         const webBadge = firstProv?.used_web_search ? ' 🌐 লাইভ ইন্টারনেট' : '';
         const srcLinks = (firstProv?.web_sources || []).map((s) =>
           '<a href="' + s.url + '" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:underline;margin-right:8px;">' + s.title.slice(0, 32) + '</a>'
         ).join('');
+        const summariesHtml = provEntries.map(([k, v]) =>
+          v.summary_bn ? '<div style="margin-top:5px;"><b style="color:#38bdf8;">' + k.toUpperCase() + ':</b> ' + v.summary_bn + '</div>' : ''
+        ).join('');
         box.innerHTML =
           '<b>AI সিদ্ধান্ত: ' + d.decision + '</b> (' + d.agreement + webBadge + ')' +
+          (voteLine ? '<div class="sub" style="margin-top:2px;color:#cbd5e1;">' + voteLine + '</div>' : '') +
           '<div class="sub" style="margin-top:2px;">মার্কেট সেন্টিমেন্ট' + (fgTxt || ': যাচাই সম্পন্ন') + '</div>' +
-          (firstProv?.summary_bn ? '<div style="margin-top:5px;">' + firstProv.summary_bn + '</div>' : '') +
+          summariesHtml +
           (firstProv?.news_bn ? '<div style="margin-top:4px;color:#93c5fd;"><b>🌐 নিউজ:</b> ' + firstProv.news_bn + '</div>' : '') +
           (errText ? '<div style="margin-top:4px;color:#fca5a5;">কারণ: ' + errText + '</div>' : '') +
           (firstProv?.risks?.length ? '<div style="margin-top:4px;color:#fca5a5;"><b>ঝুঁকি:</b> ' + firstProv.risks.slice(0, 2).join(', ') + '</div>' : '') +

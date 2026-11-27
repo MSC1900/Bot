@@ -426,7 +426,7 @@ async function callClaude(apiKey, model, payload) {
 
 async function callGemini(apiKey, preferredModel, payload) {
   const key = String(apiKey || '').trim();
-  const models = [...new Set([preferredModel, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'].filter(Boolean))];
+  const models = [...new Set([preferredModel, 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
   let lastErr = 'Gemini request failed';
 
   for (const model of models) {
@@ -485,7 +485,7 @@ async function runMultiAiConsensus(env, detail) {
 
   if (env.GEMINI_API_KEY) {
     tasks.push(
-      callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || 'gemini-2.5-flash', payload)
+      callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || 'gemini-3.5-flash-lite', payload)
         .then((r) => { results.gemini = r; })
         .catch((e) => { errors.gemini = e.message; })
     );

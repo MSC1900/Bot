@@ -1,27 +1,19 @@
 /**
- * CryptoPulse Real-Market Signal Bot v4 (Signal-Only — No Auto Trading)
- * ----------------------------------------------------------------------
- * রিয়েল মার্কেটের লাইভ ডেটা থেকে টেকনিক্যাল অ্যানালাইসিস (RSI + EMA 9/21 + Bollinger Bands + MACD)
- * বিশ্লেষণ করে Telegram-এ অটোমেটিক Buy/Sell সিগন্যাল (Entry, TP1, TP2, SL) পাঠায়।
- *
- * নিরাপত্তা: কোনো Binance API Key বা Secret লাগে না এবং কোনো অটো অর্ডার দেয় না।
- * ডেটা সোর্স: Binance অফিসিয়াল রিয়েল মার্কেট পাবলিক ডেটা (data-api.binance.vision)।
+ * CryptoPulse Real-Market Signal Bot v5 (All Binance Coins + Timeframe Manager)
+ * -------------------------------------------------------------------------------
+ * - রিয়েল মার্কেট ডেটা (No Auto Trading — সব বাই/সেল আপনার হাতে)
+ * - Binance-এর সব সক্রিয় USDT কয়েন থেকে সার্চ করে যেকোনো কয়েন যোগ/বাদ (সর্বোচ্চ ১৫টি অ্যাক্টিভ ওয়াচলিস্টে)
+ * - ১-ক্লিকে Top 15 ভলিউম কয়েন লোড ও 5m/15m/1h/4h টাইমফ্রেম পরিবর্তন (KV-তে সেভ থাকে)
  *
  * GitHub-এ শুধু `src/index.js` রিপ্লেস করে Commit করলেই চালু হয়ে যাবে।
- *
- * Optional vars:
- *  - SYMBOLS                = "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,SUIUSDT,DOTUSDT,NEARUSDT"
- *  - INTERVAL               = "5m"    (বা 15m — কম নয়েজের জন্য 15m ভালো)
- *  - TP1_PCT                = "0.8"   (প্রথম ছোট প্রফিট টার্গেট %)
- *  - TP2_PCT                = "1.5"   (দ্বিতীয় প্রফিট টার্গেট %)
- *  - SL_PCT                 = "0.6"   (স্টপ-লস %)
- *  - RSI_BUY                = "33"    (ওভারসোল্ড বাই জোন)
- *  - RSI_SELL               = "68"    (ওভারবট সেল জোন)
- *  - ALERT_COOLDOWN_MIN     = "30"    (একই কয়েনে ৩০ মিনিটের মধ্যে রিপিট অ্যালার্ট দেবে না)
  */
 
-const DEFAULT_SYMBOLS =
-  'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,SUIUSDT,DOTUSDT,NEARUSDT';
+const DEFAULT_SYMBOLS = [
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT',
+  'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT', 'DOTUSDT', 'NEARUSDT'
+];
+
+const VALID_INTERVALS = ['5m', '15m', '1h', '4h'];
 
 const PUBLIC_MARKET_URLS = [
   'https://data-api.binance.vision',
@@ -41,16 +33,22 @@ export default {
         });
       }
 
+      if (path === '/coins') {
+        const coins = await fetchAllBinanceUsdtCoins();
+        return jsonResponse({ ok: true, count: coins.length, coins });
+      }
+
       if (path === '/status') {
-        const cfg = getConfig(env);
         const state = await loadState(env);
+        const cfg = getConfig(env, state);
         const markets = await scanAllMarkets(cfg);
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse Real-Market Signal Bot v4',
+          bot: 'CryptoPulse Real-Market Signal Bot v5',
           mode: 'SIGNAL ONLY (Real Market)',
           interval: cfg.interval,
           symbols: cfg.symbols,
+          validIntervals: VALID_INTERVALS,
           kvConnected: Boolean(env.BOT_STATE),
           telegramConnected: Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID),
           config: {
@@ -65,6 +63,43 @@ export default {
           recentSignals: state.recentSignals || [],
           signalsToday: state.signalsToday || 0,
           lastRunAt: state.lastRunAt || null
+        });
+      }
+
+      if (path === '/settings' && request.method === 'POST') {
+        if (!isAuthorized(url, env)) {
+          return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
+        }
+        if (!env.BOT_STATE) {
+          return jsonResponse({ ok: false, error: 'BOT_STATE KV যুক্ত নেই।' }, 400);
+        }
+        const body = await request.json().catch(() => ({}));
+        const state = await loadState(env);
+
+        if (Array.isArray(body.symbols)) {
+          const cleaned = [...new Set(
+            body.symbols
+              .map((s) => String(s).trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+              .map((s) => (s && !s.endsWith('USDT') ? s + 'USDT' : s))
+              .filter(Boolean)
+          )].slice(0, 15);
+
+          if (cleaned.length === 0) {
+            return jsonResponse({ ok: false, error: 'অন্তত ১টি কয়েন রাখতে হবে।' }, 400);
+          }
+          state.customSymbols = cleaned;
+        }
+
+        if (body.interval && VALID_INTERVALS.includes(String(body.interval))) {
+          state.customInterval = String(body.interval);
+        }
+
+        await saveState(env, state);
+        return jsonResponse({
+          ok: true,
+          message: `সেভ হয়েছে! কয়েন: ${(state.customSymbols || []).length}টি | টাইমফ্রেম: ${state.customInterval || env.INTERVAL || '5m'}`,
+          symbols: state.customSymbols,
+          interval: state.customInterval
         });
       }
 
@@ -86,14 +121,13 @@ export default {
             error: 'Cloudflare Settings-এ TELEGRAM_BOT_TOKEN ও TELEGRAM_CHAT_ID যুক্ত করুন।'
           }, 400);
         }
-        const cfg = getConfig(env);
+        const state = await loadState(env);
+        const cfg = getConfig(env, state);
         const sent = await sendTelegram(
           env,
-          `📡 <b>CryptoPulse রিয়েল-মার্কেট সিগন্যাল বট চালু!</b>\n` +
-            `মোড: <b>শুধু সিগন্যাল (রিয়েল মার্কেট ডেটা)</b>\n` +
-            `টাইমফ্রেম: <b>${cfg.interval}</b> | কয়েন: <b>${cfg.symbols.length}টি</b>\n` +
-            `টার্গেট: TP1 +${cfg.tp1Pct}% | TP2 +${cfg.tp2Pct}% | SL -${cfg.slPct}%\n` +
-            `মার্কেটে BUY বা SELL সেটআপ মিললেই এখানে Entry, TP ও SL-সহ অ্যালার্ট পাবেন।`
+          `📡 <b>CryptoPulse সিগন্যাল বট v5 চালু!</b>\n` +
+            `টাইমফ্রেম: <b>${cfg.interval}</b> | কয়েন (${cfg.symbols.length}টি): ${cfg.symbols.map((s) => s.replace('USDT', '')).join(', ')}\n` +
+            `টার্গেট: TP1 +${cfg.tp1Pct}% | TP2 +${cfg.tp2Pct}% | SL -${cfg.slPct}%`
         );
         if (!sent.ok) {
           return jsonResponse({ ok: false, error: sent.error || 'Telegram API ব্যর্থ হয়েছে।' }, 500);
@@ -109,25 +143,29 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      runSignalScan(env).catch(async (err) => {
-        console.error('Signal scan error:', err);
-      })
+      runSignalScan(env).catch((err) => console.error('Signal scan error:', err))
     );
   }
 };
 
 // ---------------- CONFIGURATION ----------------
-function getConfig(env) {
-  const rawSymbols = env.SYMBOLS || DEFAULT_SYMBOLS;
-  const symbols = rawSymbols
-    .split(',')
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean)
-    .slice(0, 15);
+function getConfig(env, state) {
+  let symbols = [];
+  if (state && Array.isArray(state.customSymbols) && state.customSymbols.length > 0) {
+    symbols = state.customSymbols;
+  } else if (env.SYMBOLS) {
+    symbols = env.SYMBOLS.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  } else {
+    symbols = DEFAULT_SYMBOLS;
+  }
+
+  const interval = (state && state.customInterval && VALID_INTERVALS.includes(state.customInterval))
+    ? state.customInterval
+    : (env.INTERVAL || '5m');
 
   return {
-    symbols: symbols.length ? symbols : DEFAULT_SYMBOLS.split(','),
-    interval: env.INTERVAL || '5m',
+    symbols: symbols.slice(0, 15),
+    interval,
     tp1Pct: Math.max(0.2, parseFloat(env.TP1_PCT || env.TAKE_PROFIT_PCT || '0.8')),
     tp2Pct: Math.max(0.4, parseFloat(env.TP2_PCT || '1.5')),
     slPct: Math.max(0.2, parseFloat(env.SL_PCT || env.STOP_LOSS_PCT || '0.6')),
@@ -155,6 +193,8 @@ async function loadState(env) {
     signalsToday: 0,
     lastAlertBySymbol: {},
     recentSignals: [],
+    customSymbols: null,
+    customInterval: null,
     lastRunAt: null
   };
   if (!env.BOT_STATE) return defaults;
@@ -179,10 +219,43 @@ async function saveState(env, state) {
   await env.BOT_STATE.put(STATE_KEY, JSON.stringify(state));
 }
 
+// ---------------- FETCH ALL BINANCE SPOT USDT PAIRS ----------------
+async function fetchAllBinanceUsdtCoins() {
+  let lastErr = null;
+  for (const base of PUBLIC_MARKET_URLS) {
+    try {
+      const res = await fetch(`${base}/api/v3/ticker/24hr`);
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        continue;
+      }
+      const list = await res.json();
+      return list
+        .filter((t) =>
+          t.symbol &&
+          t.symbol.endsWith('USDT') &&
+          !t.symbol.endsWith('UPUSDT') &&
+          !t.symbol.endsWith('DOWNUSDT') &&
+          parseFloat(t.quoteVolume || '0') > 0
+        )
+        .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
+        .map((t) => ({
+          symbol: t.symbol,
+          price: parseFloat(t.lastPrice),
+          changePct: parseFloat(t.priceChangePercent),
+          volM: Math.round(parseFloat(t.quoteVolume) / 1e6)
+        }));
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('Could not fetch Binance coin list');
+}
+
 // ---------------- SIGNAL SCANNER ENGINE ----------------
 async function runSignalScan(env) {
-  const cfg = getConfig(env);
   const state = await loadState(env);
+  const cfg = getConfig(env, state);
   state.lastRunAt = new Date().toISOString();
 
   const markets = await scanAllMarkets(cfg);
@@ -194,14 +267,11 @@ async function runSignalScan(env) {
     if (m.error || !m.signal || m.signal.action === 'HOLD') continue;
 
     const lastSent = state.lastAlertBySymbol[m.symbol];
-    const sameSideRecent =
-      lastSent &&
-      lastSent.action === m.signal.action &&
-      nowMs - lastSent.ts < cooldownMs;
+    if (lastSent && lastSent.action === m.signal.action && nowMs - lastSent.ts < cooldownMs) {
+      continue;
+    }
 
-    if (sameSideRecent) continue;
-
-    const isBuy = m.signal.action === 'BUY' || m.signal.action === 'STRONG BUY';
+    const isBuy = m.signal.action.includes('BUY');
     const tp1 = isBuy ? m.price * (1 + cfg.tp1Pct / 100) : m.price * (1 - cfg.tp1Pct / 100);
     const tp2 = isBuy ? m.price * (1 + cfg.tp2Pct / 100) : m.price * (1 - cfg.tp2Pct / 100);
     const sl = isBuy ? m.price * (1 - cfg.slPct / 100) : m.price * (1 + cfg.slPct / 100);
@@ -256,7 +326,7 @@ async function scanAllMarkets(cfg) {
           error: err.message || 'Fetch error',
           price: null,
           indicators: {},
-          signal: { action: 'HOLD', score: 0, reason: 'ডেটা ত্রুটি' }
+          signal: { action: 'HOLD', score: 0, reason: 'ডেটা পাওয়া যায়নি' }
         };
       }
     })
@@ -300,7 +370,6 @@ async function fetchMarketSnapshot(cfg, symbol) {
   const macdHist = macd.hist[idx];
   const prevMacdHist = macd.hist[idx - 1];
 
-  // Volume spike vs 20-candle average
   const avgVol = volumes.slice(Math.max(0, idx - 20), idx).reduce((a, b) => a + b, 0) / 20 || 1;
   const volRatio = volumes[idx] / avgVol;
 
@@ -471,7 +540,8 @@ function formatSmartPrice(p) {
   if (p == null || isNaN(p)) return '--';
   if (p >= 100) return p.toFixed(2);
   if (p >= 1) return p.toFixed(4);
-  return p.toFixed(5);
+  if (p >= 0.01) return p.toFixed(5);
+  return p.toFixed(8);
 }
 
 // ---------------- TELEGRAM ALERTS ----------------
@@ -506,7 +576,7 @@ function jsonResponse(obj, status = 200) {
   });
 }
 
-// ---------------- MOBILE BANGLA REAL-MARKET SIGNAL DASHBOARD ----------------
+// ---------------- MOBILE BANGLA DASHBOARD HTML ----------------
 function renderDashboardHtml() {
   return `<!DOCTYPE html>
 <html lang="bn">
@@ -559,6 +629,25 @@ function renderDashboardHtml() {
     .coin-row:last-child { border-bottom: none; }
     .green { color: #34d399; }
     .red { color: #fb7185; }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .chip {
+      padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid #10b981; background: rgba(16,185,129,0.2); color: #34d399; cursor: pointer;
+    }
+    .search-list {
+      max-height: 210px; overflow-y: auto; border: 1px solid #1e293b;
+      border-radius: 10px; background: #0b1324; margin-top: 6px; display: none;
+    }
+    .search-item {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 10px; border-bottom: 1px solid #1e293b; font-size: 12px; cursor: pointer;
+    }
+    .search-item:last-child { border-bottom: none; }
+    .tf-btn {
+      flex: 1; padding: 7px; border-radius: 9px; font-size: 12px; font-weight: 700;
+      border: 1px solid #334155; background: #0b1324; color: #94a3b8; cursor: pointer;
+    }
+    .tf-btn.active { background: #0ea5e9; color: #082f49; border-color: #38bdf8; }
     .btn {
       border: none; border-radius: 11px; padding: 10px 12px; font-size: 13px; font-weight: 600;
       cursor: pointer; width: 100%;
@@ -587,7 +676,7 @@ function renderDashboardHtml() {
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
         <div class="title">CryptoPulse লাইভ সিগন্যাল</div>
-        <div class="sub">রিয়েল মার্কেট TA স্ক্যানার (RSI + EMA + BB + MACD)</div>
+        <div class="sub">Binance-এর সব কয়েন থেকে বাছাই ও TA স্ক্যানার</div>
       </div>
       <span class="badge b-sky">শুধু সিগন্যাল</span>
     </div>
@@ -607,22 +696,45 @@ function renderDashboardHtml() {
     <div id="active-signals" class="sub">মার্কেট স্ক্যান হচ্ছে...</div>
   </div>
 
-  <!-- All Coins Real-Market Scanner -->
+  <!-- Watchlist Coins Real-Market Scanner -->
   <div class="card">
     <div class="row" style="margin-bottom:6px;">
-      <strong style="font-size:14px;">সব কয়েনের লাইভ রিয়েল দাম ও TA</strong>
+      <strong style="font-size:14px;">ওয়াচলিস্ট লাইভ দাম ও TA</strong>
       <span id="meta-info" class="sub">5m চার্ট</span>
     </div>
     <div id="scanner-list" class="sub">লোড হচ্ছে...</div>
   </div>
 
-  <!-- Quick Controls -->
+  <!-- All Binance Coins Selector & Timeframe Manager -->
   <div class="card">
-    <div style="font-size:14px;font-weight:700;margin-bottom:8px;">কন্ট্রোল ও Telegram টেস্ট</div>
-    <input id="secret-input" type="password" placeholder="আপনার ADMIN_SECRET লিখুন" />
+    <div class="row" style="margin-bottom:8px;">
+      <strong style="font-size:14px;">Binance-এর যেকোনো কয়েন বদলান</strong>
+      <span id="selected-count" class="sub">0/15 কয়েন</span>
+    </div>
+
+    <div class="sub" style="margin-bottom:5px;">চার্ট টাইমফ্রেম:</div>
+    <div class="row" style="gap:6px;margin-bottom:10px;">
+      <button class="tf-btn" onclick="selectTf('5m')">5m</button>
+      <button class="tf-btn" onclick="selectTf('15m')">15m</button>
+      <button class="tf-btn" onclick="selectTf('1h')">1h</button>
+      <button class="tf-btn" onclick="selectTf('4h')">4h</button>
+    </div>
+
+    <div class="sub">আপনার নির্বাচিত কয়েন (ট্যাপ করে বাদ দিন):</div>
+    <div id="selected-chips" class="chip-wrap"></div>
+
+    <div class="row" style="gap:6px;margin-top:8px;">
+      <input id="coin-search-input" type="text" placeholder="Binance-এর সব কয়েন খুঁজুন (যেমন: PEPE, WIF, RENDER)" style="margin-bottom:0;" oninput="filterBinanceCoins()" onfocus="loadAllBinanceCoins()" />
+      <button class="btn btn-dark" style="width:auto;white-space:nowrap;font-size:12px;" onclick="selectTop15Coins()">Top 15</button>
+    </div>
+    <div id="binance-search-results" class="search-list"></div>
+
+    <input id="secret-input" type="password" placeholder="আপনার ADMIN_SECRET লিখুন" style="margin-top:10px;" />
+
+    <button class="btn btn-primary" style="margin-bottom:8px;" onclick="saveSettings()">কয়েন ও টাইমফ্রেম সেভ করুন</button>
     <div class="grid-2" style="margin-bottom:8px;">
-      <button class="btn btn-primary" onclick="runAction('/run')">এখনই স্ক্যান করুন</button>
-      <button class="btn btn-blue" onclick="runAction('/test-telegram')">Telegram টেস্ট</button>
+      <button class="btn btn-blue" onclick="runAction('/run')">এখনই স্ক্যান করুন</button>
+      <button class="btn btn-dark" onclick="runAction('/test-telegram')">Telegram টেস্ট</button>
     </div>
     <button class="btn btn-dark" onclick="loadStatus(true)">লাইভ ডেটা রিফ্রেশ</button>
   </div>
@@ -637,6 +749,11 @@ function renderDashboardHtml() {
   </div>
 
   <script>
+    let selectedSymbols = [];
+    let selectedInterval = '5m';
+    let allBinanceCoins = [];
+    let loadingCoins = false;
+
     const secretInput = document.getElementById('secret-input');
     try {
       const saved = localStorage.getItem('cp_admin_secret');
@@ -658,7 +775,129 @@ function renderDashboardHtml() {
       if (p == null || isNaN(p)) return '--';
       if (p >= 100) return '$' + Number(p).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       if (p >= 1) return '$' + Number(p).toFixed(4);
-      return '$' + Number(p).toFixed(5);
+      if (p >= 0.01) return '$' + Number(p).toFixed(5);
+      return '$' + Number(p).toFixed(8);
+    }
+
+    function renderSettingsUI() {
+      document.getElementById('selected-count').textContent = selectedSymbols.length + '/15 কয়েন';
+      document.querySelectorAll('.tf-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.textContent === selectedInterval);
+      });
+      document.getElementById('selected-chips').innerHTML = selectedSymbols.map((sym) =>
+        '<button class="chip" onclick="removeCoin(\'' + sym + '\')">✕ ' + sym.replace('USDT', '') + '</button>'
+      ).join('');
+    }
+
+    function selectTf(tf) {
+      selectedInterval = tf;
+      renderSettingsUI();
+    }
+
+    function removeCoin(sym) {
+      if (selectedSymbols.length <= 1) {
+        showToast('অন্তত ১টি কয়েন রাখতে হবে।');
+        return;
+      }
+      selectedSymbols = selectedSymbols.filter((s) => s !== sym);
+      renderSettingsUI();
+      filterBinanceCoins();
+    }
+
+    function addCoin(sym) {
+      if (selectedSymbols.includes(sym)) return;
+      if (selectedSymbols.length >= 15) {
+        showToast('একসাথে সর্বোচ্চ ১৫টি কয়েন রাখা যাবে। আগে একটি বাদ দিন।');
+        return;
+      }
+      selectedSymbols.push(sym);
+      renderSettingsUI();
+      filterBinanceCoins();
+      showToast(sym.replace('USDT', '') + ' যোগ হয়েছে — নিচে "সেভ করুন" চাপুন।');
+    }
+
+    async function loadAllBinanceCoins() {
+      if (allBinanceCoins.length > 0 || loadingCoins) return;
+      loadingCoins = true;
+      const box = document.getElementById('binance-search-results');
+      box.style.display = 'block';
+      box.innerHTML = '<div class="search-item sub">Binance-এর সব কয়েন লোড হচ্ছে...</div>';
+      try {
+        const res = await fetch('/coins');
+        const d = await res.json();
+        if (d.ok && Array.isArray(d.coins)) {
+          allBinanceCoins = d.coins;
+          filterBinanceCoins();
+        }
+      } catch (err) {
+        box.innerHTML = '<div class="search-item red">কয়েন লিস্ট লোড করা যায়নি।</div>';
+      } finally {
+        loadingCoins = false;
+      }
+    }
+
+    function filterBinanceCoins() {
+      const box = document.getElementById('binance-search-results');
+      if (allBinanceCoins.length === 0) return;
+      const q = document.getElementById('coin-search-input').value.trim().toUpperCase();
+      const matches = (q
+        ? allBinanceCoins.filter((c) => c.symbol.includes(q))
+        : allBinanceCoins.slice(0, 30)
+      ).slice(0, 30);
+
+      box.style.display = 'block';
+      if (matches.length === 0) {
+        box.innerHTML = '<div class="search-item sub">কোনো কয়েন পাওয়া যায়নি।</div>';
+        return;
+      }
+      box.innerHTML = matches.map((c) => {
+        const added = selectedSymbols.includes(c.symbol);
+        const chgCls = c.changePct >= 0 ? 'green' : 'red';
+        return (
+          '<div class="search-item" onclick="' + (added ? '' : 'addCoin(\'' + c.symbol + '\')') + '">' +
+            '<div><b>' + c.symbol.replace('USDT', '') + '</b><span class="sub">/USDT • Vol $' + c.volM + 'M</span></div>' +
+            '<div style="text-align:right;">' +
+              '<span>' + fmtPrice(c.price) + '</span> ' +
+              '<span class="' + chgCls + '">(' + (c.changePct >= 0 ? '+' : '') + c.changePct.toFixed(1) + '%)</span> ' +
+              (added ? '<span class="badge b-green">যুক্ত</span>' : '<span class="badge b-sky">+ যোগ</span>') +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    async function selectTop15Coins() {
+      await loadAllBinanceCoins();
+      if (allBinanceCoins.length === 0) return;
+      selectedSymbols = allBinanceCoins.slice(0, 15).map((c) => c.symbol);
+      renderSettingsUI();
+      filterBinanceCoins();
+      showToast('Binance-এর Top 15 ভলিউম কয়েন সিলেক্ট হয়েছে — "সেভ করুন" চাপুন।');
+    }
+
+    async function saveSettings() {
+      const secret = secretInput.value.trim();
+      if (!secret) {
+        showToast('আগে ADMIN_SECRET লিখুন।');
+        return;
+      }
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      showToast('সেটিংস সেভ হচ্ছে...');
+      try {
+        const res = await fetch('/settings?secret=' + encodeURIComponent(secret), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbols: selectedSymbols, interval: selectedInterval })
+        });
+        const d = await res.json();
+        if (!d.ok) showToast('ব্যর্থ: ' + (d.error || 'ত্রুটি'));
+        else {
+          showToast(d.message || 'সেভ হয়েছে!');
+          loadStatus(false);
+        }
+      } catch (err) {
+        showToast('ত্রুটি: ' + err.message);
+      }
     }
 
     async function loadStatus(manual = false) {
@@ -666,6 +905,10 @@ function renderDashboardHtml() {
         const res = await fetch('/status');
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || 'Error');
+
+        selectedSymbols = [...(d.symbols || [])];
+        selectedInterval = d.interval || '5m';
+        renderSettingsUI();
 
         const kvEl = document.getElementById('kv-badge');
         kvEl.textContent = d.kvConnected ? 'KV: যুক্ত' : 'KV: যুক্ত নয়';
@@ -681,7 +924,6 @@ function renderDashboardHtml() {
         document.getElementById('meta-info').textContent = d.interval + ' চার্ট • ' + d.symbols.length + ' কয়েন';
         document.getElementById('today-count').textContent = 'আজ: ' + (d.signalsToday || 0) + ' টি';
 
-        // Active signals right now
         const actives = (d.markets || []).filter((m) => !m.error && m.signal.action !== 'HOLD');
         document.getElementById('active-sig-count').textContent = actives.length + ' টি';
         const actEl = document.getElementById('active-signals');
@@ -705,7 +947,6 @@ function renderDashboardHtml() {
           }).join('');
         }
 
-        // All coins table
         document.getElementById('scanner-list').innerHTML = (d.markets || []).map((m) => {
           const sigCls = m.signal.action.includes('BUY') ? 'b-green' : m.signal.action.includes('SELL') ? 'b-red' : 'b-slate';
           return (
@@ -721,7 +962,6 @@ function renderDashboardHtml() {
           );
         }).join('');
 
-        // Signal history
         const histEl = document.getElementById('history-list');
         if (!d.recentSignals || d.recentSignals.length === 0) {
           histEl.textContent = 'এখনো কোনো সিগন্যাল জেনারেট হয়নি।';

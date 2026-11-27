@@ -22,6 +22,6 @@ MAX_DAILY_LOSS_USDT = "10"
 # OR uncomment below and paste your KV namespace ID:
 [[kv_namespaces]]
 binding = "BOT_STATE"
-id = "2676b5f2d57a46caa5c6eaf69a8369b5_ID"
+id = "2676b5f2d57a46caa5c6eaf69a8369b5"
 # binding = "BOT_STATE"
 # id = "YOUR_KV_NAMESPACE_ID"

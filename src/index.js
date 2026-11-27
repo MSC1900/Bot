@@ -376,9 +376,12 @@ async function saveState(env, state) {
 
 // ---------------- OPTIONAL MULTI-AI CONSENSUS (ZERO DEPENDENCIES) ----------------
 const AI_SYSTEM_PROMPT =
-  'You are a cautious spot-crypto research analyst. Analyze only the supplied indicators, 1-year range, and ATR volatility. ' +
-  'Return ONLY a valid JSON object with keys: decision ("BUY"|"WATCH"|"NO_TRADE"), score (0-100), summary_bn (short 1-sentence Bengali summary), ' +
-  'reasons (array of short strings), risks (array of short strings). Never guarantee profit.';
+  'You are a cautious spot-crypto research analyst. Combine the supplied technical indicators, 1-year range, ATR volatility, Fear & Greed Index, ' +
+  'AND live internet search results (latest news, catalysts, sentiment, regulatory/hack risks for this coin). ' +
+  'Return ONLY a valid JSON object (no markdown fences) with keys: decision ("BUY"|"WATCH"|"NO_TRADE"), score (0-100), ' +
+  'summary_bn (short 2-sentence Bengali summary covering both chart + latest internet news/sentiment), ' +
+  'news_bn (short 1-sentence Bengali summary of latest internet news for this coin), ' +
+  'reasons (array of short Bengali strings), risks (array of short Bengali strings). Never guarantee profit.';
 
 async function callOpenAiCompat(baseUrl, apiKey, model, payload) {
   const res = await fetch(baseUrl.replace(/\/$/, '') + '/chat/completions', {
@@ -424,38 +427,75 @@ async function callClaude(apiKey, model, payload) {
   return JSON.parse(txt.slice(start, end + 1));
 }
 
+async function fetchFearAndGreed() {
+  try {
+    const res = await fetch('https://api.alternative.me/fng/?limit=1', { headers: FETCH_HEADERS });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const item = json.data?.[0];
+    if (!item) return null;
+    return { value: Number(item.value), classification: item.value_classification };
+  } catch {
+    return null;
+  }
+}
+
 async function callGemini(apiKey, preferredModel, payload) {
   const key = String(apiKey || '').trim();
   const models = [...new Set([preferredModel, 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean))];
   let lastErr = 'Gemini request failed';
+  const coinName = String(payload.symbol || 'BTCUSDT').replace('USDT', '');
+  const userText =
+    `Search the internet for the latest news, market sentiment, and any major updates for ${coinName} (${payload.symbol}) today, ` +
+    `then combine that with this live technical data and return JSON only:\n` + JSON.stringify(payload);
 
   for (const model of models) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: AI_SYSTEM_PROMPT }] },
-          contents: [{ role: 'user', parts: [{ text: JSON.stringify(payload) }] }],
-          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-        })
+    // First try WITH live Google Search grounding; if tool is unsupported on a model, fallback without it
+    for (const useSearch of [true, false]) {
+      const reqBody = {
+        systemInstruction: { parts: [{ text: AI_SYSTEM_PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text: userText }] }],
+        generationConfig: { temperature: 0.1 }
+      };
+      if (useSearch) {
+        reqBody.tools = [{ google_search: {} }];
+      } else {
+        reqBody.generationConfig.responseMimeType = 'application/json';
       }
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
-      if (res.status === 404 || res.status === 400) continue; // Try next fallback model
-      throw new Error(lastErr);
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody)
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+        if (useSearch && res.status === 400) continue; // Retry same model without google_search
+        if (res.status === 404 || res.status === 400) break; // Try next fallback model
+        throw new Error(lastErr);
+      }
+
+      const cand = data.candidates?.[0] || {};
+      const txt = (cand.content?.parts || []).map((p) => p.text || '').join('\n');
+      const start = txt.indexOf('{');
+      const end = txt.lastIndexOf('}');
+      if (start === -1 || end === -1) {
+        lastErr = 'Invalid JSON from Gemini';
+        continue;
+      }
+      const parsed = JSON.parse(txt.slice(start, end + 1));
+      const chunks = cand.groundingMetadata?.groundingChunks || [];
+      parsed.web_sources = chunks
+        .filter((c) => c.web && c.web.uri)
+        .slice(0, 4)
+        .map((c) => ({ title: c.web.title || 'News Source', url: c.web.uri }));
+      parsed.used_web_search = useSearch;
+      return parsed;
     }
-    const txt = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const start = txt.indexOf('{');
-    const end = txt.lastIndexOf('}');
-    if (start === -1 || end === -1) {
-      lastErr = 'Invalid JSON from Gemini';
-      continue;
-    }
-    return JSON.parse(txt.slice(start, end + 1));
   }
   throw new Error(lastErr);
 }
@@ -470,10 +510,12 @@ async function runMultiAiConsensus(env, detail) {
     };
   }
 
+  const fearGreed = await fetchFearAndGreed();
   const payload = {
     symbol: detail.symbol,
     interval: detail.interval,
     price: detail.price,
+    fear_and_greed_index: fearGreed,
     yearly_range: detail.yearly,
     day24h: detail.day24h,
     indicators: detail.indicators
@@ -521,6 +563,7 @@ async function runMultiAiConsensus(env, detail) {
     configured: true,
     decision: consensus,
     agreement: `${buyVotes}/${votes.length} BUY`,
+    fearGreed,
     providers: results,
     errors
   };
@@ -1640,11 +1683,19 @@ function renderDashboardHtml() {
         box.className = 'advice-box ' + (d.decision === 'BUY' ? '' : d.decision === 'WATCH' ? 'warn' : 'danger');
         const firstProv = Object.values(d.providers || {})[0];
         const errText = Object.entries(d.errors || {}).map(([k, v]) => k + ': ' + v).join(' | ');
+        const fgTxt = d.fearGreed ? (' • Fear & Greed: ' + d.fearGreed.value + ' (' + d.fearGreed.classification + ')') : '';
+        const webBadge = firstProv?.used_web_search ? ' 🌐 লাইভ ইন্টারনেট' : '';
+        const srcLinks = (firstProv?.web_sources || []).map((s) =>
+          '<a href="' + s.url + '" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:underline;margin-right:8px;">' + s.title.slice(0, 32) + '</a>'
+        ).join('');
         box.innerHTML =
-          '<b>AI সিদ্ধান্ত: ' + d.decision + '</b> (' + d.agreement + ')' +
-          (firstProv?.summary_bn ? '<div style="margin-top:4px;">' + firstProv.summary_bn + '</div>' : '') +
+          '<b>AI সিদ্ধান্ত: ' + d.decision + '</b> (' + d.agreement + webBadge + ')' +
+          '<div class="sub" style="margin-top:2px;">মার্কেট সেন্টিমেন্ট' + (fgTxt || ': যাচাই সম্পন্ন') + '</div>' +
+          (firstProv?.summary_bn ? '<div style="margin-top:5px;">' + firstProv.summary_bn + '</div>' : '') +
+          (firstProv?.news_bn ? '<div style="margin-top:4px;color:#93c5fd;"><b>🌐 নিউজ:</b> ' + firstProv.news_bn + '</div>' : '') +
           (errText ? '<div style="margin-top:4px;color:#fca5a5;">কারণ: ' + errText + '</div>' : '') +
-          (firstProv?.risks?.length ? '<div style="margin-top:3px;color:#fca5a5;">ঝুঁকি: ' + firstProv.risks.slice(0, 2).join(', ') + '</div>' : '');
+          (firstProv?.risks?.length ? '<div style="margin-top:4px;color:#fca5a5;"><b>ঝুঁকি:</b> ' + firstProv.risks.slice(0, 2).join(', ') + '</div>' : '') +
+          (srcLinks ? '<div style="margin-top:5px;font-size:11px;"><b>সোর্স:</b> ' + srcLinks + '</div>' : '');
       } catch (err) {
         box.className = 'advice-box danger';
         box.textContent = 'ত্রুটি: ' + err.message;

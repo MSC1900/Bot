@@ -1,0 +1,7 @@
+{
+  "name": "cryptopulse-ta-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-dependency Cloudflare Worker crypto TA trading bot (RSI, EMA, Bollinger Bands, TP/SL, Telegram alerts)",
+  "type": "module"
+}

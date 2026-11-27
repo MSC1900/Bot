@@ -1,0 +1,25 @@
+name = "cryptopulse-ta-bot"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+USE_TESTNET = "true"
+SYMBOL = "BTCUSDT"
+INTERVAL = "5m"
+ORDER_SIZE_USDT = "25"
+TAKE_PROFIT_PCT = "0.8"
+STOP_LOSS_PCT = "0.5"
+TRAILING_STOP = "true"
+RSI_BUY = "35"
+RSI_SELL = "68"
+MAX_DAILY_LOSS_USDT = "10"
+
+# After creating a KV namespace named BOT_STATE in Cloudflare Dashboard,
+# bind it in Worker Settings -> Bindings (Variable name: BOT_STATE),
+# OR uncomment below and paste your KV namespace ID:
+# [[kv_namespaces]]
+# binding = "BOT_STATE"
+# id = "YOUR_KV_NAMESPACE_ID"

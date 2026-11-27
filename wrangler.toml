@@ -8,7 +8,7 @@ crons = ["*/5 * * * *"]
 [vars]
 USE_TESTNET = "true"
 SYMBOL = "BTCUSDT"
-INTERVAL = "5m"
+INTERVAL = "15m"
 ORDER_SIZE_USDT = "25"
 TAKE_PROFIT_PCT = "0.8"
 STOP_LOSS_PCT = "0.5"
@@ -17,11 +17,9 @@ RSI_BUY = "35"
 RSI_SELL = "68"
 MAX_DAILY_LOSS_USDT = "10"
 
-# After creating a KV namespace named BOT_STATE in Cloudflare Dashboard,
-# bind it in Worker Settings -> Bindings (Variable name: BOT_STATE),
-# OR uncomment below and paste your KV namespace ID:
 [[kv_namespaces]]
 binding = "BOT_STATE"
 id = "2676b5f2d57a46caa5c6eaf69a8369b5"
-# binding = "BOT_STATE"
-# id = "YOUR_KV_NAMESPACE_ID"
+
+[ai]
+binding = "AI"

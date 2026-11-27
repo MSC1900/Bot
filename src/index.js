@@ -8,6 +8,8 @@
  * GitHub-এ শুধু `src/index.js` রিপ্লেস করে Commit করলেই চালু হয়ে যাবে।
  */
 
+const STABLE_EXCLUSIONS = new Set(['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDPUSDT', 'DAIUSDT', 'BUSDUSDT', 'USD1USDT', 'EURUSDT', 'USDEUSDT']);
+
 const DEFAULT_SYMBOLS = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT',
   'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT', 'DOTUSDT', 'NEARUSDT'
@@ -422,26 +424,40 @@ async function callClaude(apiKey, model, payload) {
   return JSON.parse(txt.slice(start, end + 1));
 }
 
-async function callGemini(apiKey, model, payload) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: AI_SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(payload) }] }],
-        generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-      })
+async function callGemini(apiKey, preferredModel, payload) {
+  const key = String(apiKey || '').trim();
+  const models = [...new Set([preferredModel, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite'].filter(Boolean))];
+  let lastErr = 'Gemini request failed';
+
+  for (const model of models) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: AI_SYSTEM_PROMPT }] },
+          contents: [{ role: 'user', parts: [{ text: JSON.stringify(payload) }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+        })
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+      if (res.status === 404 || res.status === 400) continue; // Try next fallback model
+      throw new Error(lastErr);
     }
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const txt = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const start = txt.indexOf('{');
-  const end = txt.lastIndexOf('}');
-  if (start === -1 || end === -1) throw new Error('Invalid JSON from Gemini');
-  return JSON.parse(txt.slice(start, end + 1));
+    const txt = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const start = txt.indexOf('{');
+    const end = txt.lastIndexOf('}');
+    if (start === -1 || end === -1) {
+      lastErr = 'Invalid JSON from Gemini';
+      continue;
+    }
+    return JSON.parse(txt.slice(start, end + 1));
+  }
+  throw new Error(lastErr);
 }
 
 async function runMultiAiConsensus(env, detail) {
@@ -518,7 +534,7 @@ async function fetchAllUsdtCoins() {
       const list = await res.json();
       if (Array.isArray(list) && list.length > 0) {
         const coins = list
-          .filter((t) => t.symbol && t.symbol.endsWith('USDT') && !t.symbol.endsWith('UPUSDT') && !t.symbol.endsWith('DOWNUSDT') && parseFloat(t.quoteVolume || '0') > 0)
+          .filter((t) => t.symbol && t.symbol.endsWith('USDT') && !t.symbol.endsWith('UPUSDT') && !t.symbol.endsWith('DOWNUSDT') && !STABLE_EXCLUSIONS.has(t.symbol) && parseFloat(t.quoteVolume || '0') > 0)
           .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
           .map((t) => ({
             symbol: t.symbol,
@@ -537,7 +553,7 @@ async function fetchAllUsdtCoins() {
       const json = await res.json();
       if (json.code === '0' && Array.isArray(json.data)) {
         const coins = json.data
-          .filter((t) => t.instId && t.instId.endsWith('-USDT') && parseFloat(t.volCcy24h || '0') > 0)
+          .filter((t) => t.instId && t.instId.endsWith('-USDT') && !STABLE_EXCLUSIONS.has(t.instId.replace('-', '')) && parseFloat(t.volCcy24h || '0') > 0)
           .map((t) => {
             const last = parseFloat(t.last);
             const open = parseFloat(t.open24h) || last;
@@ -560,7 +576,7 @@ async function fetchAllUsdtCoins() {
   if (!res.ok) throw new Error(`All exchanges failed (HTTP ${res.status})`);
   const list = await res.json();
   const coins = list
-    .filter((t) => t.currency_pair && t.currency_pair.endsWith('_USDT') && parseFloat(t.quote_volume || '0') > 0)
+    .filter((t) => t.currency_pair && t.currency_pair.endsWith('_USDT') && !STABLE_EXCLUSIONS.has(t.currency_pair.replace('_', '')) && parseFloat(t.quote_volume || '0') > 0)
     .map((t) => ({
       symbol: t.currency_pair.replace('_', ''),
       price: parseFloat(t.last),
@@ -1623,9 +1639,11 @@ function renderDashboardHtml() {
         }
         box.className = 'advice-box ' + (d.decision === 'BUY' ? '' : d.decision === 'WATCH' ? 'warn' : 'danger');
         const firstProv = Object.values(d.providers || {})[0];
+        const errText = Object.entries(d.errors || {}).map(([k, v]) => k + ': ' + v).join(' | ');
         box.innerHTML =
           '<b>AI সিদ্ধান্ত: ' + d.decision + '</b> (' + d.agreement + ')' +
           (firstProv?.summary_bn ? '<div style="margin-top:4px;">' + firstProv.summary_bn + '</div>' : '') +
+          (errText ? '<div style="margin-top:4px;color:#fca5a5;">কারণ: ' + errText + '</div>' : '') +
           (firstProv?.risks?.length ? '<div style="margin-top:3px;color:#fca5a5;">ঝুঁকি: ' + firstProv.risks.slice(0, 2).join(', ') + '</div>' : '');
       } catch (err) {
         box.className = 'advice-box danger';

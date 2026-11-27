@@ -860,7 +860,7 @@ function renderDashboardHtml() {
         btn.classList.toggle('active', btn.textContent === selectedInterval);
       });
       document.getElementById('selected-chips').innerHTML = selectedSymbols.map((sym) =>
-        '<button class="chip" onclick="removeCoin(\'' + sym + '\')">✕ ' + sym.replace('USDT', '') + '</button>'
+        '<button type="button" class="chip" data-remove-sym="' + sym + '">✕ ' + sym.replace('USDT', '') + '</button>'
       ).join('');
     }
 
@@ -929,7 +929,7 @@ function renderDashboardHtml() {
         const added = selectedSymbols.includes(c.symbol);
         const chgCls = c.changePct >= 0 ? 'green' : 'red';
         return (
-          '<div class="search-item" onclick="' + (added ? '' : 'addCoin(\'' + c.symbol + '\')') + '">' +
+          '<div class="search-item" ' + (added ? '' : 'data-add-sym="' + c.symbol + '"') + '>' +
             '<div><b>' + c.symbol.replace('USDT', '') + '</b><span class="sub">/USDT • Vol $' + c.volM + 'M</span></div>' +
             '<div style="text-align:right;">' +
               '<span>' + fmtPrice(c.price) + '</span> ' +
@@ -1080,6 +1080,15 @@ function renderDashboardHtml() {
         showToast('ত্রুটি: ' + err.message);
       }
     }
+
+    document.getElementById('selected-chips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-remove-sym]');
+      if (btn) removeCoin(btn.getAttribute('data-remove-sym'));
+    });
+    document.getElementById('binance-search-results').addEventListener('click', (e) => {
+      const item = e.target.closest('[data-add-sym]');
+      if (item) addCoin(item.getAttribute('data-add-sym'));
+    });
 
     loadStatus(false);
     setInterval(() => loadStatus(false), 30000);

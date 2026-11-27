@@ -1,9 +1,9 @@
 /**
- * CryptoPulse Real-Market Signal Bot v5 (All Binance Coins + Timeframe Manager)
+ * CryptoPulse Real-Market Signal Bot v5.1 (Multi-Exchange Fallback + All Coins)
  * -------------------------------------------------------------------------------
- * - রিয়েল মার্কেট ডেটা (No Auto Trading — সব বাই/সেল আপনার হাতে)
- * - Binance-এর সব সক্রিয় USDT কয়েন থেকে সার্চ করে যেকোনো কয়েন যোগ/বাদ (সর্বোচ্চ ১৫টি অ্যাক্টিভ ওয়াচলিস্টে)
- * - ১-ক্লিকে Top 15 ভলিউম কয়েন লোড ও 5m/15m/1h/4h টাইমফ্রেম পরিবর্তন (KV-তে সেভ থাকে)
+ * - Binance Cloudflare IP থেকে HTTP 403/451 দিলে অটোমেটিক OKX এবং Gate.io-এর
+ *   অফিসিয়াল রিয়েল-মার্কেট স্পট ডেটা থেকে ক্যান্ডেল ও সব USDT কয়েনের লিস্ট নিয়ে আসে।
+ * - কোনো এক্সচেঞ্জ API Key লাগে না; সব বাই/সেল সম্পূর্ণ আপনার হাতে।
  *
  * GitHub-এ শুধু `src/index.js` রিপ্লেস করে Commit করলেই চালু হয়ে যাবে।
  */
@@ -15,10 +15,10 @@ const DEFAULT_SYMBOLS = [
 
 const VALID_INTERVALS = ['5m', '15m', '1h', '4h'];
 
-const PUBLIC_MARKET_URLS = [
-  'https://data-api.binance.vision',
-  'https://api.binance.com'
-];
+const FETCH_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (compatible; CryptoPulseBot/5.1)',
+  'Accept': 'application/json'
+};
 
 export default {
   async fetch(request, env) {
@@ -34,8 +34,8 @@ export default {
       }
 
       if (path === '/coins') {
-        const coins = await fetchAllBinanceUsdtCoins();
-        return jsonResponse({ ok: true, count: coins.length, coins });
+        const result = await fetchAllUsdtCoins();
+        return jsonResponse({ ok: true, source: result.source, count: result.coins.length, coins: result.coins });
       }
 
       if (path === '/status') {
@@ -44,7 +44,7 @@ export default {
         const markets = await scanAllMarkets(cfg);
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse Real-Market Signal Bot v5',
+          bot: 'CryptoPulse Real-Market Signal Bot v5.1',
           mode: 'SIGNAL ONLY (Real Market)',
           interval: cfg.interval,
           symbols: cfg.symbols,
@@ -125,7 +125,7 @@ export default {
         const cfg = getConfig(env, state);
         const sent = await sendTelegram(
           env,
-          `📡 <b>CryptoPulse সিগন্যাল বট v5 চালু!</b>\n` +
+          `📡 <b>CryptoPulse সিগন্যাল বট v5.1 চালু!</b>\n` +
             `টাইমফ্রেম: <b>${cfg.interval}</b> | কয়েন (${cfg.symbols.length}টি): ${cfg.symbols.map((s) => s.replace('USDT', '')).join(', ')}\n` +
             `টার্গেট: TP1 +${cfg.tp1Pct}% | TP2 +${cfg.tp2Pct}% | SL -${cfg.slPct}%`
         );
@@ -219,37 +219,127 @@ async function saveState(env, state) {
   await env.BOT_STATE.put(STATE_KEY, JSON.stringify(state));
 }
 
-// ---------------- FETCH ALL BINANCE SPOT USDT PAIRS ----------------
-async function fetchAllBinanceUsdtCoins() {
-  let lastErr = null;
-  for (const base of PUBLIC_MARKET_URLS) {
-    try {
-      const res = await fetch(`${base}/api/v3/ticker/24hr`);
-      if (!res.ok) {
-        lastErr = new Error(`HTTP ${res.status}`);
-        continue;
-      }
+// ---------------- MULTI-EXCHANGE COIN LIST (BINANCE -> OKX -> GATE.IO) ----------------
+async function fetchAllUsdtCoins() {
+  // 1. Try Binance Public
+  try {
+    const res = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr', { headers: FETCH_HEADERS });
+    if (res.ok) {
       const list = await res.json();
-      return list
-        .filter((t) =>
-          t.symbol &&
-          t.symbol.endsWith('USDT') &&
-          !t.symbol.endsWith('UPUSDT') &&
-          !t.symbol.endsWith('DOWNUSDT') &&
-          parseFloat(t.quoteVolume || '0') > 0
-        )
-        .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
-        .map((t) => ({
-          symbol: t.symbol,
-          price: parseFloat(t.lastPrice),
-          changePct: parseFloat(t.priceChangePercent),
-          volM: Math.round(parseFloat(t.quoteVolume) / 1e6)
-        }));
-    } catch (e) {
-      lastErr = e;
+      if (Array.isArray(list) && list.length > 0) {
+        const coins = list
+          .filter((t) => t.symbol && t.symbol.endsWith('USDT') && !t.symbol.endsWith('UPUSDT') && !t.symbol.endsWith('DOWNUSDT') && parseFloat(t.quoteVolume || '0') > 0)
+          .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
+          .map((t) => ({
+            symbol: t.symbol,
+            price: parseFloat(t.lastPrice),
+            changePct: parseFloat(t.priceChangePercent),
+            volM: Math.round(parseFloat(t.quoteVolume) / 1e6)
+          }));
+        return { source: 'Binance', coins };
+      }
     }
-  }
-  throw lastErr || new Error('Could not fetch Binance coin list');
+  } catch {}
+
+  // 2. Try OKX Public Spot Tickers
+  try {
+    const res = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', { headers: FETCH_HEADERS });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.code === '0' && Array.isArray(json.data)) {
+        const coins = json.data
+          .filter((t) => t.instId && t.instId.endsWith('-USDT') && parseFloat(t.volCcy24h || '0') > 0)
+          .map((t) => {
+            const last = parseFloat(t.last);
+            const open = parseFloat(t.open24h) || last;
+            return {
+              symbol: t.instId.replace('-', ''),
+              price: last,
+              changePct: open > 0 ? ((last - open) / open) * 100 : 0,
+              volM: Math.round(parseFloat(t.volCcy24h) / 1e6),
+              _qVol: parseFloat(t.volCcy24h)
+            };
+          })
+          .sort((a, b) => b._qVol - a._qVol)
+          .map(({ _qVol, ...rest }) => rest);
+        if (coins.length > 0) return { source: 'OKX', coins };
+      }
+    }
+  } catch {}
+
+  // 3. Try Gate.io Public Spot Tickers
+  const res = await fetch('https://api.gateio.ws/api/v4/spot/tickers', { headers: FETCH_HEADERS });
+  if (!res.ok) throw new Error(`All exchanges failed (HTTP ${res.status})`);
+  const list = await res.json();
+  const coins = list
+    .filter((t) => t.currency_pair && t.currency_pair.endsWith('_USDT') && parseFloat(t.quote_volume || '0') > 0)
+    .map((t) => ({
+      symbol: t.currency_pair.replace('_', ''),
+      price: parseFloat(t.last),
+      changePct: parseFloat(t.change_percentage || '0'),
+      volM: Math.round(parseFloat(t.quote_volume) / 1e6),
+      _qVol: parseFloat(t.quote_volume)
+    }))
+    .sort((a, b) => b._qVol - a._qVol)
+    .map(({ _qVol, ...rest }) => rest);
+  return { source: 'Gate.io', coins };
+}
+
+// ---------------- MULTI-EXCHANGE KLINES (BINANCE -> OKX -> GATE.IO) ----------------
+async function fetchCandlesWithFallback(symbol, interval) {
+  const baseAsset = symbol.replace(/USDT$/, '');
+
+  // 1. Binance data-api
+  try {
+    const res = await fetch(
+      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=100`,
+      { headers: FETCH_HEADERS }
+    );
+    if (res.ok) {
+      const raw = await res.json();
+      if (Array.isArray(raw) && raw.length >= 25) {
+        return {
+          source: 'Binance',
+          closes: raw.map((k) => parseFloat(k[4])),
+          volumes: raw.map((k) => parseFloat(k[5]))
+        };
+      }
+    }
+  } catch {}
+
+  // 2. OKX Spot Candles (bar: 5m, 15m, 1H, 4H; newest first -> reverse)
+  try {
+    const okxBar = interval === '1h' ? '1H' : interval === '4h' ? '4H' : interval;
+    const res = await fetch(
+      `https://www.okx.com/api/v5/market/candles?instId=${baseAsset}-USDT&bar=${okxBar}&limit=100`,
+      { headers: FETCH_HEADERS }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      if (json.code === '0' && Array.isArray(json.data) && json.data.length >= 25) {
+        const ordered = [...json.data].reverse();
+        return {
+          source: 'OKX',
+          closes: ordered.map((k) => parseFloat(k[4])),
+          volumes: ordered.map((k) => parseFloat(k[5]))
+        };
+      }
+    }
+  } catch {}
+
+  // 3. Gate.io Spot Candlesticks (oldest first: [ts, quote_vol, close, high, low, open, base_vol])
+  const res = await fetch(
+    `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${baseAsset}_USDT&interval=${interval}&limit=100`,
+    { headers: FETCH_HEADERS }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const raw = await res.json();
+  if (!Array.isArray(raw) || raw.length < 25) throw new Error('Insufficient candles');
+  return {
+    source: 'Gate.io',
+    closes: raw.map((k) => parseFloat(k[2])),
+    volumes: raw.map((k) => parseFloat(k[6] || k[1] || '1'))
+  };
 }
 
 // ---------------- SIGNAL SCANNER ENGINE ----------------
@@ -279,7 +369,7 @@ async function runSignalScan(env) {
     const icon = m.signal.action === 'STRONG BUY' ? '🚀' : isBuy ? '🟢' : m.signal.action === 'STRONG SELL' ? '🔻' : '🔴';
     const msg =
       `${icon} <b>${m.signal.action} সিগন্যাল — ${m.symbol.replace('USDT', '/USDT')}</b>\n` +
-      `⏱ টাইমফ্রেম: <b>${cfg.interval}</b> (রিয়েল মার্কেট)\n` +
+      `⏱ টাইমফ্রেম: <b>${cfg.interval}</b> (${m.source} রিয়েল মার্কেট)\n` +
       `💰 এন্ট্রি দাম: <b>$${formatSmartPrice(m.price)}</b>\n` +
       `🎯 TP 1 (${cfg.tp1Pct}%): <b>$${formatSmartPrice(tp1)}</b>\n` +
       `🎯 TP 2 (${cfg.tp2Pct}%): <b>$${formatSmartPrice(tp2)}</b>\n` +
@@ -333,24 +423,8 @@ async function scanAllMarkets(cfg) {
   );
 }
 
-async function fetchKlinesWithFallback(symbol, interval) {
-  let lastErr = null;
-  for (const base of PUBLIC_MARKET_URLS) {
-    try {
-      const res = await fetch(`${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=100`);
-      if (res.ok) return await res.json();
-      lastErr = new Error(`HTTP ${res.status}`);
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr || new Error('Market API unreachable');
-}
-
 async function fetchMarketSnapshot(cfg, symbol) {
-  const raw = await fetchKlinesWithFallback(symbol, cfg.interval);
-  const closes = raw.map((k) => parseFloat(k[4]));
-  const volumes = raw.map((k) => parseFloat(k[5]));
+  const { source, closes, volumes } = await fetchCandlesWithFallback(symbol, cfg.interval);
   const idx = closes.length - 1;
   const price = closes[idx];
 
@@ -454,6 +528,7 @@ async function fetchMarketSnapshot(cfg, symbol) {
 
   return {
     symbol,
+    source,
     price,
     indicators: {
       rsi: rsi != null ? Number(rsi.toFixed(2)) : null,
@@ -676,7 +751,7 @@ function renderDashboardHtml() {
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
         <div class="title">CryptoPulse লাইভ সিগন্যাল</div>
-        <div class="sub">Binance-এর সব কয়েন থেকে বাছাই ও TA স্ক্যানার</div>
+        <div class="sub">রিয়েল-মার্কেট TA স্ক্যানার (সব বাই/সেল আপনার হাতে)</div>
       </div>
       <span class="badge b-sky">শুধু সিগন্যাল</span>
     </div>
@@ -705,10 +780,10 @@ function renderDashboardHtml() {
     <div id="scanner-list" class="sub">লোড হচ্ছে...</div>
   </div>
 
-  <!-- All Binance Coins Selector & Timeframe Manager -->
+  <!-- All Coins Selector & Timeframe Manager -->
   <div class="card">
     <div class="row" style="margin-bottom:8px;">
-      <strong style="font-size:14px;">Binance-এর যেকোনো কয়েন বদলান</strong>
+      <strong style="font-size:14px;">যেকোনো কয়েন বদলান</strong>
       <span id="selected-count" class="sub">0/15 কয়েন</span>
     </div>
 
@@ -724,7 +799,7 @@ function renderDashboardHtml() {
     <div id="selected-chips" class="chip-wrap"></div>
 
     <div class="row" style="gap:6px;margin-top:8px;">
-      <input id="coin-search-input" type="text" placeholder="Binance-এর সব কয়েন খুঁজুন (যেমন: PEPE, WIF, RENDER)" style="margin-bottom:0;" oninput="filterBinanceCoins()" onfocus="loadAllBinanceCoins()" />
+      <input id="coin-search-input" type="text" placeholder="সব কয়েন খুঁজুন (যেমন: PEPE, WIF, RENDER)" style="margin-bottom:0;" oninput="filterBinanceCoins()" onfocus="loadAllBinanceCoins()" />
       <button class="btn btn-dark" style="width:auto;white-space:nowrap;font-size:12px;" onclick="selectTop15Coins()">Top 15</button>
     </div>
     <div id="binance-search-results" class="search-list"></div>
@@ -821,7 +896,7 @@ function renderDashboardHtml() {
       loadingCoins = true;
       const box = document.getElementById('binance-search-results');
       box.style.display = 'block';
-      box.innerHTML = '<div class="search-item sub">Binance-এর সব কয়েন লোড হচ্ছে...</div>';
+      box.innerHTML = '<div class="search-item sub">সব কয়েনের লিস্ট লোড হচ্ছে...</div>';
       try {
         const res = await fetch('/coins');
         const d = await res.json();
@@ -872,7 +947,7 @@ function renderDashboardHtml() {
       selectedSymbols = allBinanceCoins.slice(0, 15).map((c) => c.symbol);
       renderSettingsUI();
       filterBinanceCoins();
-      showToast('Binance-এর Top 15 ভলিউম কয়েন সিলেক্ট হয়েছে — "সেভ করুন" চাপুন।');
+      showToast('Top 15 ভলিউম কয়েন সিলেক্ট হয়েছে — "সেভ করুন" চাপুন।');
     }
 
     async function saveSettings() {
@@ -951,7 +1026,7 @@ function renderDashboardHtml() {
           const sigCls = m.signal.action.includes('BUY') ? 'b-green' : m.signal.action.includes('SELL') ? 'b-red' : 'b-slate';
           return (
             '<div class="coin-row">' +
-              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> <span class="sub">/USDT</span>' +
+              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> <span class="sub">/USDT' + (m.source ? ' • ' + m.source : '') + '</span>' +
                 '<div class="sub">RSI ' + (m.indicators.rsi ?? '--') + ' • EMA ' + (m.indicators.emaTrend || '--') + '</div>' +
               '</div>' +
               '<div style="text-align:right;">' +

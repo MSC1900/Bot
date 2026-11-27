@@ -68,6 +68,13 @@ export default {
         const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
         const aiProviders = [
           env.GEMINI_API_KEY ? 'Gemini' : null,
+          env.GROQ_API_KEY ? 'Groq' : null,
+          env.OPENROUTER_API_KEY ? 'OpenRouter' : null,
+          env.GITHUB_TOKEN ? 'GitHub-AI' : null,
+          env.CEREBRAS_API_KEY ? 'Cerebras' : null,
+          env.MISTRAL_API_KEY ? 'Mistral' : null,
+          env.SAMBANOVA_API_KEY ? 'SambaNova' : null,
+          env.AI ? 'CF-AI' : null,
           env.DEEPSEEK_API_KEY ? 'DeepSeek' : null,
           env.OPENAI_API_KEY ? 'OpenAI' : null,
           env.ANTHROPIC_API_KEY ? 'Claude' : null,
@@ -76,7 +83,7 @@ export default {
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse Cloudflare Pro v9',
+          bot: 'CryptoPulse All-Free AI Pro v10',
           mode: 'SIGNAL + ATR R:R + AI CHECK',
           interval: cfg.interval,
           symbols: cfg.symbols,
@@ -266,7 +273,7 @@ export default {
         const cfg = getConfig(env, state);
         const sent = await sendTelegram(
           env,
-          `📡 <b>CryptoPulse Cloudflare Pro v9 চালু!</b>\n` +
+          `📡 <b>CryptoPulse All-Free AI Pro v10 চালু!</b>\n` +
             `টাইমফ্রেম: <b>${cfg.interval}</b> | ব্যালেন্স: <b>$${cfg.capitalUsdt} (${cfg.tradePct}%/ট্রেড)</b>\n` +
             `নতুন সুবিধা: <b>ATR ডায়নামিক SL + ২:১ R:R চেক + ১-ট্যাপ AI কনফার্মেশন!</b>`
         );
@@ -541,13 +548,143 @@ async function callDeepSeek(apiKey, preferredModel, payload) {
   throw new Error(lastErr);
 }
 
+async function callGroq(apiKey, preferredModel, payload) {
+  const key = String(apiKey || '').trim();
+  const models = [...new Set([preferredModel, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].filter(Boolean))];
+  let lastErr = 'Groq request failed';
+
+  for (const model of models) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: AI_SYSTEM_PROMPT },
+          { role: 'user', content: JSON.stringify(payload) }
+        ]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+      if (res.status === 404 || res.status === 400) continue;
+      throw new Error(lastErr);
+    }
+    const txt = data.choices?.[0]?.message?.content || '';
+    const start = txt.indexOf('{');
+    const end = txt.lastIndexOf('}');
+    if (start === -1 || end === -1) { lastErr = 'Invalid JSON from Groq'; continue; }
+    return JSON.parse(txt.slice(start, end + 1));
+  }
+  throw new Error(lastErr);
+}
+
+async function callOpenRouter(apiKey, preferredModel, payload) {
+  const key = String(apiKey || '').trim();
+  const models = [...new Set([preferredModel, 'openrouter/free', 'deepseek/deepseek-r1-0528:free'].filter(Boolean))];
+  let lastErr = 'OpenRouter request failed';
+
+  for (const model of models) {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`,
+        'X-Title': 'CryptoPulse TA Bot'
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        messages: [
+          { role: 'system', content: AI_SYSTEM_PROMPT },
+          { role: 'user', content: JSON.stringify(payload) }
+        ]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+      if (res.status === 404 || res.status === 400 || res.status === 429) continue;
+      throw new Error(lastErr);
+    }
+    const txt = data.choices?.[0]?.message?.content || '';
+    const start = txt.indexOf('{');
+    const end = txt.lastIndexOf('}');
+    if (start === -1 || end === -1) { lastErr = 'Invalid JSON from OpenRouter'; continue; }
+    return JSON.parse(txt.slice(start, end + 1));
+  }
+  throw new Error(lastErr);
+}
+
+async function callCompatModels(endpoint, apiKey, models, payload, extraHeaders = {}, useJsonFormat = true) {
+  const key = String(apiKey || '').trim();
+  const list = [...new Set(models.filter(Boolean))];
+  let lastErr = 'AI request failed';
+
+  for (const model of list) {
+    const body = {
+      model,
+      temperature: 0.1,
+      messages: [
+        { role: 'system', content: AI_SYSTEM_PROMPT },
+        { role: 'user', content: JSON.stringify(payload) }
+      ]
+    };
+    if (useJsonFormat) body.response_format = { type: 'json_object' };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`,
+        ...extraHeaders
+      },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastErr = data.error?.message ? `HTTP ${res.status}: ${data.error.message}` : `HTTP ${res.status}`;
+      if (res.status === 404 || res.status === 400 || res.status === 429) continue;
+      throw new Error(lastErr);
+    }
+    const txt = data.choices?.[0]?.message?.content || '';
+    const start = txt.indexOf('{');
+    const end = txt.lastIndexOf('}');
+    if (start === -1 || end === -1) { lastErr = 'Invalid JSON'; continue; }
+    return JSON.parse(txt.slice(start, end + 1));
+  }
+  throw new Error(lastErr);
+}
+
+async function callCloudflareAi(aiBinding, payload) {
+  const res = await aiBinding.run('@cf/meta/llama-3.1-8b-instruct', {
+    messages: [
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: JSON.stringify(payload) }
+    ]
+  });
+  const txt = typeof res === 'string' ? res : (res?.response || JSON.stringify(res || {}));
+  const start = txt.indexOf('{');
+  const end = txt.lastIndexOf('}');
+  if (start === -1 || end === -1) throw new Error('Invalid JSON from Cloudflare AI');
+  return JSON.parse(txt.slice(start, end + 1));
+}
+
 async function runMultiAiConsensus(env, detail) {
-  const hasAny = Boolean(env.GEMINI_API_KEY || env.DEEPSEEK_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || env.QWEN_API_KEY);
+  const hasAny = Boolean(
+    env.GEMINI_API_KEY || env.GROQ_API_KEY || env.OPENROUTER_API_KEY ||
+    env.GITHUB_TOKEN || env.CEREBRAS_API_KEY || env.MISTRAL_API_KEY ||
+    env.SAMBANOVA_API_KEY || env.AI ||
+    env.DEEPSEEK_API_KEY || env.OPENAI_API_KEY || env.ANTHROPIC_API_KEY || env.QWEN_API_KEY
+  );
   if (!hasAny) {
     return {
       configured: false,
       decision: 'NOT_CONFIGURED',
-      message: 'কোনো AI API Key (GEMINI_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / QWEN_API_KEY) সেট করা নেই। Cloudflare Secrets-এ যেকোনো ১টি বা একাধিক Key যোগ করুন।'
+      message: 'কোনো ফ্রি AI Key (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY / GITHUB_TOKEN / CEREBRAS_API_KEY / MISTRAL_API_KEY / SAMBANOVA_API_KEY) সেট করা নেই।'
     };
   }
 
@@ -571,6 +708,67 @@ async function runMultiAiConsensus(env, detail) {
       callGemini(env.GEMINI_API_KEY, env.GEMINI_MODEL || 'gemini-3.5-flash-lite', payload)
         .then((r) => { results.gemini = r; })
         .catch((e) => { errors.gemini = e.message; })
+    );
+  }
+  if (env.GROQ_API_KEY) {
+    tasks.push(
+      callGroq(env.GROQ_API_KEY, env.GROQ_MODEL || 'openai/gpt-oss-120b', payload)
+        .then((r) => { results.groq = r; })
+        .catch((e) => { errors.groq = e.message; })
+    );
+  }
+  if (env.OPENROUTER_API_KEY) {
+    tasks.push(
+      callOpenRouter(env.OPENROUTER_API_KEY, env.OPENROUTER_MODEL || 'openrouter/free', payload)
+        .then((r) => { results.openrouter = r; })
+        .catch((e) => { errors.openrouter = e.message; })
+    );
+  }
+  if (env.GITHUB_TOKEN) {
+    tasks.push(
+      callCompatModels(
+        'https://models.github.ai/inference/chat/completions',
+        env.GITHUB_TOKEN,
+        [env.GITHUB_MODEL, 'openai/gpt-4o-mini', 'deepseek/DeepSeek-R1'],
+        payload, {}, false
+      ).then((r) => { results.github = r; }).catch((e) => { errors.github = e.message; })
+    );
+  }
+  if (env.CEREBRAS_API_KEY) {
+    tasks.push(
+      callCompatModels(
+        'https://api.cerebras.ai/v1/chat/completions',
+        env.CEREBRAS_API_KEY,
+        [env.CEREBRAS_MODEL, 'gpt-oss-120b', 'qwen-3.8-27b'],
+        payload
+      ).then((r) => { results.cerebras = r; }).catch((e) => { errors.cerebras = e.message; })
+    );
+  }
+  if (env.MISTRAL_API_KEY) {
+    tasks.push(
+      callCompatModels(
+        'https://api.mistral.ai/v1/chat/completions',
+        env.MISTRAL_API_KEY,
+        [env.MISTRAL_MODEL, 'mistral-small-latest', 'mistral-large-latest'],
+        payload
+      ).then((r) => { results.mistral = r; }).catch((e) => { errors.mistral = e.message; })
+    );
+  }
+  if (env.SAMBANOVA_API_KEY) {
+    tasks.push(
+      callCompatModels(
+        'https://api.sambanova.ai/v1/chat/completions',
+        env.SAMBANOVA_API_KEY,
+        [env.SAMBANOVA_MODEL, 'gpt-oss-120b', 'gemma-4-31B-it'],
+        payload, {}, false
+      ).then((r) => { results.sambanova = r; }).catch((e) => { errors.sambanova = e.message; })
+    );
+  }
+  if (env.AI) {
+    tasks.push(
+      callCloudflareAi(env.AI, payload)
+        .then((r) => { results.cf_ai = r; })
+        .catch((e) => { errors.cf_ai = e.message; })
     );
   }
   if (env.DEEPSEEK_API_KEY) {
@@ -1334,7 +1532,7 @@ function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CryptoPulse Cloudflare Pro v9</title>
+  <title>CryptoPulse All-Free AI Pro v10</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -1530,7 +1728,7 @@ function renderDashboardHtml() {
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
-        <div class="title">CryptoPulse Cloudflare Pro v9</div>
+        <div class="title">CryptoPulse All-Free AI Pro v10</div>
         <div class="sub">ATR ২:১ R:R + ক্যান্ডেল চার্ট + ১-ট্যাপ AI যাচাই</div>
       </div>
       <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>

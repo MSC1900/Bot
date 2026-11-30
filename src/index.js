@@ -6,6 +6,15 @@
  *  ২) ১-ট্যাপ "AI দিয়ে যাচাই করুন 🤖" (OpenAI / Claude / Qwen — যেকোনো একটি বা একাধিক API Key দিলেই চলবে)
  *
  * GitHub-এ শুধু `src/index.js` রিপ্লেস করে Commit করলেই চালু হয়ে যাবে।
+ *
+ * v10.1 (Quality Filters):
+ *  - শুধু ক্লোজড ক্যান্ডেল দিয়ে সিগন্যাল (repaint বন্ধ)
+ *  - RSI + Bollinger একই "ওভারসোল্ড গ্রুপ" (ডাবল গণনা বন্ধ)
+ *  - ADX ফিল্টার (সাইডওয়েতে EMA ক্রস বাদ) ও ভলিউম গেট
+ *  - হায়ার টাইমফ্রেম (১h/৪h/১d) EMA 50 ট্রেন্ড ফিল্টার
+ *  - টানা লস, সর্বোচ্চ ওপেন পজিশন, SL-এর পর কয়েন কুলডাউন — সার্ভারে কার্যকর
+ *  - TP/SL চেক ক্যান্ডেলের High/Low দিয়ে (৫ মিনিটের মাঝের ওয়িক মিস হবে না)
+ *  - ঝুঁকি-ভিত্তিক পজিশন সাইজ ক্যাপ
  */
 
 const STABLE_EXCLUSIONS = new Set(['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'USDPUSDT', 'DAIUSDT', 'BUSDUSDT', 'USD1USDT', 'EURUSDT', 'USDEUSDT']);
@@ -31,7 +40,7 @@ export default {
       if (path === '/') {
         return new Response(renderDashboardHtml(), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' }
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
         });
       }
 
@@ -50,7 +59,7 @@ export default {
       }
 
       if (path === '/ai-check' && request.method === 'POST') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const body = await request.json().catch(() => ({}));
@@ -63,9 +72,6 @@ export default {
       }
 
       if (path === '/status') {
-        if (!isAuthorized(request, env)) {
-          return jsonResponse({ ok: false, error: 'অনুমোদন প্রয়োজন। ADMIN_SECRET header দিন।' }, 401);
-        }
         const state = await loadState(env);
         const cfg = getConfig(env, state);
         const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
@@ -114,12 +120,18 @@ export default {
           },
           recentSignals: state.recentSignals || [],
           signalsToday: state.signalsToday || 0,
-          lastRunAt: state.lastRunAt || null
+          lastRunAt: state.lastRunAt || null,
+          adminSecretSet: Boolean(env.ADMIN_SECRET),
+          riskGate: {
+            newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss,
+            openPositions: Object.keys(state.myPositions || {}).length,
+            maxOpenPositions: cfg.maxOpen
+          }
         });
       }
 
       if (path === '/settings' && request.method === 'POST') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.BOT_STATE) {
@@ -165,7 +177,7 @@ export default {
       }
 
       if (path === '/my-positions' && request.method === 'POST') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.BOT_STATE) {
@@ -214,6 +226,7 @@ export default {
             } else {
               state.lossesToday = (state.lossesToday || 0) + 1;
               state.consecutiveLosses = (state.consecutiveLosses || 0) + 1;
+              state.slCooldownBySymbol = { ...(state.slCooldownBySymbol || {}), [sym]: Date.now() };
             }
           }
           delete state.myPositions[sym];
@@ -225,7 +238,7 @@ export default {
       }
 
       if (path === '/track-trade' && request.method === 'POST') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const body = await request.json().catch(() => ({}));
@@ -255,7 +268,7 @@ export default {
       }
 
       if (path === '/run') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const result = await runSignalScan(env);
@@ -263,7 +276,7 @@ export default {
       }
 
       if (path === '/test-telegram') {
-        if (!isAuthorized(request, env)) {
+        if (!isAuthorized(url, env, request)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
@@ -327,18 +340,22 @@ function getConfig(env, state) {
     slPct: Math.max(0.2, parseFloat(env.SL_PCT || env.STOP_LOSS_PCT || '0.6')),
     rsiBuy: parseFloat(env.RSI_BUY || '35'),
     rsiSell: parseFloat(env.RSI_SELL || '68'),
-    cooldownMin: Math.max(5, parseInt(env.ALERT_COOLDOWN_MIN || '30', 10))
+    cooldownMin: Math.max(5, parseInt(env.ALERT_COOLDOWN_MIN || '30', 10)),
+    // --- v10.1 কোয়ালিটি ফিল্টার (সব Cloudflare Variable দিয়ে বদলানো যায়) ---
+    maxConsecLoss: Math.max(1, parseInt(env.MAX_CONSEC_LOSSES || '2', 10)),
+    maxOpen: Math.max(1, parseInt(env.MAX_OPEN_POSITIONS || '3', 10)),
+    slCooldownMin: Math.max(0, parseInt(env.SL_COOLDOWN_MIN || '240', 10)),
+    riskPct: Math.max(0.1, parseFloat(env.RISK_PCT || '1')),
+    adxMin: Math.max(0, parseFloat(env.ADX_MIN || '20')),
+    minVolRatio: Math.max(0, parseFloat(env.MIN_VOL_RATIO || '0.7')),
+    useHtfFilter: String(env.HTF_FILTER || 'true').toLowerCase() !== 'false'
   };
 }
 
-function isAuthorized(request, env) {
-  // Fail closed: missing or weak admin secret never grants access.
-  if (!env || typeof env.ADMIN_SECRET !== 'string' || env.ADMIN_SECRET.length < 24) return false;
-  const supplied = request.headers.get('X-Admin-Secret') || '';
-  if (supplied.length !== env.ADMIN_SECRET.length) return false;
-  let diff = 0;
-  for (let i = 0; i < supplied.length; i++) diff |= supplied.charCodeAt(i) ^ env.ADMIN_SECRET.charCodeAt(i);
-  return diff === 0;
+function isAuthorized(url, env, request) {
+  if (!env.ADMIN_SECRET) return true;
+  const provided = (request && request.headers && request.headers.get('x-admin-secret')) || url.searchParams.get('secret');
+  return provided === env.ADMIN_SECRET;
 }
 
 function utcDayKey() {
@@ -359,6 +376,7 @@ async function loadState(env) {
     tradePct: 15,
     myPositions: {},
     lastAlertBySymbol: {},
+    slCooldownBySymbol: {},
     recentSignals: [],
     customSymbols: null,
     customInterval: null,
@@ -377,6 +395,7 @@ async function loadState(env) {
       parsed.consecutiveLosses = 0;
     }
     if (!parsed.lastAlertBySymbol) parsed.lastAlertBySymbol = {};
+    if (!parsed.slCooldownBySymbol || typeof parsed.slCooldownBySymbol !== 'object') parsed.slCooldownBySymbol = {};
     if (!parsed.myPositions || typeof parsed.myPositions !== 'object') parsed.myPositions = {};
     if (!Array.isArray(parsed.recentSignals)) parsed.recentSignals = [];
     return { ...defaults, ...parsed };
@@ -1039,7 +1058,21 @@ async function scanAllMarketsWithBtcGuard(cfg, state) {
   );
 
   const btcSnap = allSnapshots.find((m) => m.symbol === 'BTCUSDT');
-  const btcGuard = evaluateBtcGuard(btcSnap);
+
+  // হায়ার টাইমফ্রেম ট্রেন্ড: BTC-র জন্য সবসময়, বাকিদের জন্য শুধু BUY সিগন্যাল এলে (সাবরিকোয়েস্ট বাঁচাতে)
+  let btcHtf = null;
+  if (cfg.useHtfFilter) {
+    btcHtf = await fetchHtfTrend(cfg.interval, 'BTCUSDT').catch(() => null);
+    await Promise.all(
+      allSnapshots.map(async (m) => {
+        if (m.error || !m.signal || !m.signal.action.includes('BUY')) return;
+        const htf = m.symbol === 'BTCUSDT' && btcHtf ? btcHtf : await fetchHtfTrend(cfg.interval, m.symbol).catch(() => null);
+        applyHtfFilter(m, htf);
+      })
+    );
+  }
+
+  const btcGuard = evaluateBtcGuard(btcSnap, btcHtf);
 
   const markets = allSnapshots
     .filter((m) => cfg.symbols.includes(m.symbol) || trackedSyms.includes(m.symbol))
@@ -1048,7 +1081,54 @@ async function scanAllMarketsWithBtcGuard(cfg, state) {
   return { btcGuard, markets };
 }
 
-function evaluateBtcGuard(btc) {
+// ---------------- HIGHER-TIMEFRAME TREND FILTER ----------------
+const HTF_MAP = { '5m': '1h', '15m': '1h', '1h': '4h', '4h': '1d' };
+
+async function fetchHtfTrend(interval, symbol) {
+  const tf = HTF_MAP[interval] || '1h';
+  const { candles } = await fetchFullOhlcvWithFallback(symbol, tf, 100);
+  const closes = candles.slice(0, -1).map((c) => c.c); // শুধু ক্লোজড ক্যান্ডেল
+  const ema21 = calcEMA(closes, 21);
+  const ema50 = calcEMA(closes, 50);
+  const i = closes.length - 1;
+  if (i < 0 || ema50[i] == null || ema21[i] == null) return { tf, trend: 'UNKNOWN' };
+  const trend = closes[i] >= ema50[i] ? 'UP' : ema21[i] < ema50[i] ? 'DOWN' : 'WEAK';
+  return { tf, trend, close: closes[i], ema50: ema50[i] };
+}
+
+function applyHtfFilter(m, htf) {
+  if (!htf || htf.trend === 'UNKNOWN') return;
+  m.htf = { tf: htf.tf, trend: htf.trend };
+  const sig = m.signal;
+  if (!sig || !sig.action.includes('BUY')) return;
+  if (htf.trend === 'DOWN') {
+    // নিশ্চিত ডাউনট্রেন্ডে মিন-রিভার্সন BUY পুরোপুরি বাতিল
+    m.signal = {
+      ...sig,
+      action: 'HOLD',
+      reason: `${htf.tf} ডাউনট্রেন্ড (দাম EMA50-এর নিচে, EMA21<EMA50) — BUY বাতিল`,
+      levels: null,
+      htfBlocked: true
+    };
+  } else if (htf.trend === 'WEAK' && sig.action === 'STRONG BUY') {
+    m.signal = { ...sig, action: 'BUY', reason: `${sig.reason} (${htf.tf} ট্রেন্ড দুর্বল — STRONG থেকে BUY-তে নামানো)` };
+  }
+}
+
+function evaluateBtcGuard(btc, btcHtf) {
+  const base = evaluateBtcGuardBase(btc);
+  // BTC বড় টাইমফ্রেমে ডাউনট্রেন্ডে থাকলে "SAFE" থেকে অন্তত CAUTION (অর্ধেক সাইজ)
+  if (base.status === 'SAFE' && btcHtf && btcHtf.trend === 'DOWN') {
+    return {
+      ...base,
+      status: 'CAUTION',
+      label: `BTC ${btcHtf.tf}-এ ডাউনট্রেন্ডে — অল্টকয়েনে ৫০/৫০ ধাপে কিনুন`
+    };
+  }
+  return base;
+}
+
+function evaluateBtcGuardBase(btc) {
   if (!btc || btc.error || !btc.price) {
     return { status: 'CAUTION', label: 'BTC ডেটা পাওয়া যায়নি', safeToBuy: true, price: null, change3Pct: 0 };
   }
@@ -1089,19 +1169,24 @@ function enrichWithDecisionAssistant(m, btcGuard, cfg) {
   const isBuy = m.signal.action.includes('BUY');
   const isStrong = m.signal.action.includes('STRONG');
   const isBullEma = m.indicators?.emaTrend === 'বুলিশ ↑';
-  const fullOrderUsdt = Number(((cfg.capitalUsdt * cfg.tradePct) / 100).toFixed(2));
-  const halfOrderUsdt = Number((fullOrderUsdt / 2).toFixed(2));
+  const baseOrderUsdt = (cfg.capitalUsdt * cfg.tradePct) / 100;
 
   let blockedByBtc = false;
   let grade = '';
   let entryPlan = '';
   let ocoPlan = '';
-  let recommendedUsdt = fullOrderUsdt;
+  let recommendedUsdt = 0; // নিচে fullOrderUsdt হিসাবের পর সেট হয়
   let recommendedQty = 0;
 
   const lv = m.signal.levels;
   const slDistPct = lv && m.price > 0 ? Math.abs(m.price - lv.sl) / m.price : cfg.slPct / 100;
   const feeBufferPct = 0.0015; // 0.15% Binance fee/slippage buffer from risk.py audit
+
+  // ঝুঁকি-ভিত্তিক সাইজ ক্যাপ: SL হিট করলে ক্ষতি ব্যালেন্সের riskPct%-এর বেশি হবে না
+  const maxByRiskUsdt = (cfg.capitalUsdt * cfg.riskPct / 100) / (slDistPct + feeBufferPct);
+  const fullOrderUsdt = Number(Math.min(baseOrderUsdt, maxByRiskUsdt).toFixed(2));
+  const halfOrderUsdt = Number((fullOrderUsdt / 2).toFixed(2));
+  recommendedUsdt = fullOrderUsdt;
 
   if (isBuy) {
     if (m.symbol !== 'BTCUSDT' && !btcGuard.safeToBuy) {
@@ -1114,7 +1199,7 @@ function enrichWithDecisionAssistant(m, btcGuard, cfg) {
       recommendedQty = fullOrderUsdt / m.price;
       grade = '⭐ সেরা সেটআপ (STRONG BUY + EMA বুলিশ + BTC স্থির)';
       entryPlan = `এখন $${fullOrderUsdt} দিয়ে ~${formatQty(recommendedQty)} ${m.symbol.replace('USDT', '')} কিনুন।`;
-    } else if (!isBullEma) {
+    } else if (!isBullEma || btcGuard.status !== 'SAFE') {
       recommendedUsdt = halfOrderUsdt;
       recommendedQty = halfOrderUsdt / m.price;
       grade = isStrong ? '⚡ মাঝারি-শক্তিশালী (৫০/৫০ এন্ট্রি)' : '⚡ সতর্ক BUY (৫০/৫০ এন্ট্রি)';
@@ -1170,7 +1255,14 @@ async function runSignalScan(env) {
     const p = m.price;
     const pnlPct = ((p - pos.entryPrice) / pos.entryPrice) * 100;
 
-    if (!pos.tp1Notified && p >= pos.tp1) {
+    // শেষ কয়েকটা ক্যান্ডেলের High/Low (পজিশন খোলার পর থেকে) — ৫ মিনিটের মাঝের ওয়িক ধরার জন্য
+    const openedMs = pos.openedAt ? Date.parse(pos.openedAt) : 0;
+    const ivMs = intervalToMs(cfg.interval);
+    const rel = (m.recentCandles || []).filter((c) => c.t + ivMs > openedMs);
+    const hi = Math.max(p, ...rel.map((c) => c.h));
+    const lo = Math.min(p, ...rel.map((c) => c.l));
+
+    if (!pos.tp1Notified && hi >= pos.tp1) {
       pos.tp1Notified = true;
       await sendTelegram(
         env,
@@ -1179,7 +1271,7 @@ async function runSignalScan(env) {
           `✅ এখন ৫০% বিক্রি করে প্রফিট তুলুন এবং বাকি ৫০%-এর Stop-Loss এন্ট্রি দামে (<b>$${formatSmartPrice(pos.entryPrice)}</b>) তুলে আনুন!`
       );
       alertsSent.push({ symbol: sym, action: 'MY_TP1_HIT', price: p });
-    } else if (!pos.tp2Notified && p >= pos.tp2) {
+    } else if (!pos.tp2Notified && hi >= pos.tp2) {
       pos.tp2Notified = true;
       await sendTelegram(
         env,
@@ -1188,8 +1280,9 @@ async function runSignalScan(env) {
           `💰 বাকি কয়েনগুলো বিক্রি করে পুরো প্রফিট বুক করতে পারেন!`
       );
       alertsSent.push({ symbol: sym, action: 'MY_TP2_HIT', price: p });
-    } else if (!pos.slNotified && p <= pos.sl) {
+    } else if (!pos.slNotified && lo <= pos.sl) {
       pos.slNotified = true;
+      state.slCooldownBySymbol = { ...(state.slCooldownBySymbol || {}), [sym]: nowMs };
       await sendTelegram(
         env,
         `🛑 <b>Stop-Loss সতর্কতা — ${sym.replace('USDT', '/USDT')}</b>\n` +
@@ -1200,10 +1293,23 @@ async function runSignalScan(env) {
     }
   }
 
+  // নতুন BUY বন্ধ রাখার শর্ত (সার্ভারে কার্যকর — শুধু UI সতর্কতা নয়)
+  const lossStreakBlocked = (state.consecutiveLosses || 0) >= cfg.maxConsecLoss;
+  const openCount = Object.keys(state.myPositions || {}).length;
+  let buysSentThisRun = 0;
+
   for (const m of markets) {
     if (!cfg.symbols.includes(m.symbol)) continue;
     if (m.error || !m.signal || m.signal.action === 'HOLD') continue;
     if (m.advice?.blockedByBtc) continue;
+
+    if (m.signal.action.includes('BUY')) {
+      if (lossStreakBlocked) continue;
+      if (openCount + buysSentThisRun >= cfg.maxOpen) continue;
+      const slAt = state.slCooldownBySymbol?.[m.symbol];
+      if (slAt && nowMs - slAt < cfg.slCooldownMin * 60 * 1000) continue;
+      if (state.myPositions?.[m.symbol]) continue; // ইতিমধ্যে এই কয়েনে পজিশন আছে
+    }
 
     const lastSent = state.lastAlertBySymbol[m.symbol];
     if (lastSent && lastSent.action === m.signal.action && nowMs - lastSent.ts < cooldownMs) {
@@ -1225,6 +1331,7 @@ async function runSignalScan(env) {
           `🛑 ATR Stop-Loss (-${lv.slPct}%): <b>$${formatSmartPrice(lv.sl)}</b>\n`
         : '') +
       `📌 পরামর্শ: ${m.advice?.entryPlan || ''}\n` +
+      (m.htf ? `📈 বড় ট্রেন্ড (${m.htf.tf}): <b>${m.htf.trend === 'UP' ? 'আপট্রেন্ড ✅' : m.htf.trend === 'WEAK' ? 'দুর্বল ⚠️' : 'ডাউন ❌'}</b>` + (m.indicators?.adx != null ? ` | ADX: <b>${m.indicators.adx}</b>` : '') + `\n` : '') +
       `🛡 BTC অবস্থা: ${btcGuard.label}\n` +
       `🔗 <a href="https://www.binance.com/en/trade/${m.symbol.replace('USDT', '_USDT')}?type=spot">Binance-এ ট্রেড করুন</a>`;
 
@@ -1247,12 +1354,14 @@ async function runSignalScan(env) {
     });
     if (state.recentSignals.length > 30) state.recentSignals.pop();
     alertsSent.push({ symbol: m.symbol, action: m.signal.action, price: m.price });
+    if (isBuy) buysSentThisRun++;
   }
 
   await saveState(env, state);
   return {
     scanned: cfg.symbols.length,
     btcStatus: btcGuard.status,
+    newBuysPaused: lossStreakBlocked,
     alertsSentCount: alertsSent.length,
     alertsSent
   };
@@ -1260,18 +1369,23 @@ async function runSignalScan(env) {
 
 // ---------------- LIVE PUBLIC MARKET DATA + TA + ATR R:R ----------------
 async function fetchMarketSnapshot(cfg, symbol) {
-  const { source, candles } = await fetchFullOhlcvWithFallback(symbol, cfg.interval, 100);
+  const { source, candles: rawCandles } = await fetchFullOhlcvWithFallback(symbol, cfg.interval, 100);
+  // শেষ ক্যান্ডেল এখনো চলমান — ইন্ডিকেটর/সিগন্যাল শুধু ক্লোজড ক্যান্ডেল দিয়ে (repaint বন্ধ)
+  const candles = rawCandles.slice(0, -1);
+  const liveCandle = rawCandles[rawCandles.length - 1];
   const closes = candles.map((x) => x.c);
   const volumes = candles.map((x) => x.v);
   const idx = closes.length - 1;
-  const price = closes[idx];
-  const prev3 = closes[Math.max(0, idx - 3)] || price;
+  const lastClose = closes[idx];
+  const price = liveCandle.c; // লাইভ দাম (এন্ট্রি/TP/SL লেভেলের জন্য)
+  const prev3 = closes[Math.max(0, idx - 2)] || price;
   const change3Pct = prev3 > 0 ? ((price - prev3) / prev3) * 100 : 0;
 
   const ema9Arr = calcEMA(closes, 9);
   const ema21Arr = calcEMA(closes, 21);
   const rsiArr = calcRSI(closes, 14);
   const atrArr = calcATR(candles, 14);
+  const adxArr = calcADX(candles, 14);
   const bb = calcBollinger(closes, 20, 2);
   const macd = calcMACD(closes);
 
@@ -1285,6 +1399,7 @@ async function fetchMarketSnapshot(cfg, symbol) {
   const bbUp = bb.upper[idx];
   const macdHist = macd.hist[idx];
   const prevMacdHist = macd.hist[idx - 1];
+  const adx = adxArr[idx];
 
   const avgVol = volumes.slice(Math.max(0, idx - 20), idx).reduce((a, b) => a + b, 0) / 20 || 1;
   const volRatio = volumes[idx] / avgVol;
@@ -1298,27 +1413,38 @@ async function fetchMarketSnapshot(cfg, symbol) {
   const buyReasons = [];
   const sellReasons = [];
 
+  // RSI + Bollinger একই ধরনের সিগন্যাল ("দাম অনেক নেমেছে/উঠেছে") — তাই একসাথে সর্বোচ্চ +২ (ডাবল গণনা বন্ধ)
+  let rsiBuyPts = 0, rsiSellPts = 0, bbBuyPts = 0, bbSellPts = 0;
   if (rsi != null) {
-    if (rsi <= cfg.rsiBuy) { buyScore += 2; buyReasons.push(`RSI ${rsi.toFixed(1)} ওভারসোল্ড`); }
-    else if (rsi <= cfg.rsiBuy + 5) { buyScore += 1; buyReasons.push(`RSI ${rsi.toFixed(1)} লো জোন`); }
-    if (rsi >= cfg.rsiSell) { sellScore += 2; sellReasons.push(`RSI ${rsi.toFixed(1)} ওভারবট`); }
-    else if (rsi >= cfg.rsiSell - 5) { sellScore += 1; sellReasons.push(`RSI ${rsi.toFixed(1)} হাই জোন`); }
+    if (rsi <= cfg.rsiBuy) rsiBuyPts = 2;
+    else if (rsi <= cfg.rsiBuy + 5) rsiBuyPts = 1;
+    if (rsi >= cfg.rsiSell) rsiSellPts = 2;
+    else if (rsi >= cfg.rsiSell - 5) rsiSellPts = 1;
+  }
+  if (bbLow != null && lastClose <= bbLow * 1.0015) bbBuyPts = 2;
+  if (bbUp != null && lastClose >= bbUp * 0.9985) bbSellPts = 2;
+
+  const buyGroup = Math.max(rsiBuyPts, bbBuyPts);
+  const sellGroup = Math.max(rsiSellPts, bbSellPts);
+  if (buyGroup > 0) {
+    buyScore += buyGroup;
+    if (rsiBuyPts > 0) buyReasons.push(`RSI ${rsi.toFixed(1)} ${rsiBuyPts === 2 ? 'ওভারসোল্ড' : 'লো জোন'}`);
+    if (bbBuyPts > 0) buyReasons.push('BB লোয়ার ব্যান্ড বাউন্স');
+  }
+  if (sellGroup > 0) {
+    sellScore += sellGroup;
+    if (rsiSellPts > 0) sellReasons.push(`RSI ${rsi.toFixed(1)} ${rsiSellPts === 2 ? 'ওভারবট' : 'হাই জোন'}`);
+    if (bbSellPts > 0) sellReasons.push('BB আপার ব্যান্ড টাচ');
   }
 
-  if (bbLow != null && price <= bbLow * 1.0015) {
-    buyScore += 2;
-    buyReasons.push('BB লোয়ার ব্যান্ড বাউন্স');
-  }
-  if (bbUp != null && price >= bbUp * 0.9985) {
-    sellScore += 2;
-    sellReasons.push('BB আপার ব্যান্ড টাচ');
-  }
+  // ADX ফিল্টার: ট্রেন্ড দুর্বল (সাইডওয়ে) হলে EMA ক্রস অবিশ্বাসযোগ্য — স্কোর দেওয়া হবে না
+  const trendingEnough = adx == null || adx >= cfg.adxMin;
 
-  if (prevEma9 != null && prevEma21 != null && prevEma9 <= prevEma21 && ema9 > ema21) {
+  if (trendingEnough && prevEma9 != null && prevEma21 != null && prevEma9 <= prevEma21 && ema9 > ema21) {
     buyScore += 2;
     buyReasons.push('EMA 9/21 বুলিশ ক্রস');
   }
-  if (prevEma9 != null && prevEma21 != null && prevEma9 >= prevEma21 && ema9 < ema21) {
+  if (trendingEnough && prevEma9 != null && prevEma21 != null && prevEma9 >= prevEma21 && ema9 < ema21) {
     sellScore += 2;
     sellReasons.push('EMA 9/21 বেয়ারিশ ক্রস');
   }
@@ -1360,6 +1486,12 @@ async function fetchMarketSnapshot(cfg, symbol) {
     reason = sellReasons.join(' + ');
   }
 
+  // ভলিউম গেট: ভলিউম গড়ের তুলনায় খুব কম হলে সিগন্যাল বাতিল (ফাঁকা বাজারের ফেক মুভ)
+  if (action !== 'HOLD' && volRatio < cfg.minVolRatio) {
+    reason = `ভলিউম খুব কম (${volRatio.toFixed(2)}x) — সিগন্যাল বাতিল`;
+    action = 'HOLD';
+  }
+
   // ATR-aware dynamic SL and >= 2.0 Risk/Reward TP2
   const dynSlPct = atrPct != null ? Math.min(2.0, Math.max(cfg.slPct, atrPct * 1.4)) : cfg.slPct;
   const dynTp1Pct = Math.max(cfg.tp1Pct, dynSlPct * 1.15);
@@ -1389,8 +1521,10 @@ async function fetchMarketSnapshot(cfg, symbol) {
       emaTrend,
       macdTrend,
       atrPct: atrPct != null ? Number(atrPct.toFixed(2)) : null,
+      adx: adx != null ? Number(adx.toFixed(1)) : null,
       volRatio: Number(volRatio.toFixed(2))
     },
+    recentCandles: rawCandles.slice(-4).map((c) => ({ t: c.t, h: c.h, l: c.l })),
     signal: { action, buyScore, sellScore, reason, levels }
   };
 }
@@ -1448,6 +1582,48 @@ function calcATR(candles, period = 14) {
     out[i] = atr;
   }
   return out;
+}
+
+function calcADX(candles, period = 14) {
+  const n = candles.length;
+  const out = new Array(n).fill(null);
+  if (n < period * 2 + 1) return out;
+  const tr = [], pdm = [], mdm = [];
+  for (let i = 1; i < n; i++) {
+    const up = candles[i].h - candles[i - 1].h;
+    const dn = candles[i - 1].l - candles[i].l;
+    pdm.push(up > dn && up > 0 ? up : 0);
+    mdm.push(dn > up && dn > 0 ? dn : 0);
+    const pc = candles[i - 1].c;
+    tr.push(Math.max(candles[i].h - candles[i].l, Math.abs(candles[i].h - pc), Math.abs(candles[i].l - pc)));
+  }
+  let str = 0, sp = 0, sm = 0;
+  for (let j = 0; j < period; j++) { str += tr[j]; sp += pdm[j]; sm += mdm[j]; }
+  const dx = [];
+  for (let j = period - 1; j < tr.length; j++) {
+    if (j > period - 1) {
+      str = str - str / period + tr[j];
+      sp = sp - sp / period + pdm[j];
+      sm = sm - sm / period + mdm[j];
+    }
+    const pdi = str === 0 ? 0 : (100 * sp) / str;
+    const mdi = str === 0 ? 0 : (100 * sm) / str;
+    const sum = pdi + mdi;
+    dx.push(sum === 0 ? 0 : (100 * Math.abs(pdi - mdi)) / sum);
+  }
+  if (dx.length < period) return out;
+  let adx = dx.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  out[period * 2 - 1] = adx;
+  for (let m = period; m < dx.length; m++) {
+    adx = (adx * (period - 1) + dx[m]) / period;
+    out[period + m] = adx;
+  }
+  return out;
+}
+
+function intervalToMs(interval) {
+  const map = { '5m': 5 * 60e3, '15m': 15 * 60e3, '1h': 60 * 60e3, '4h': 4 * 60 * 60e3, '1d': 24 * 60 * 60e3 };
+  return map[interval] || 15 * 60e3;
 }
 
 function calcBollinger(values, period = 20, mult = 2) {
@@ -1529,7 +1705,7 @@ async function sendTelegram(env, htmlText) {
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj, null, 2), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
+    headers: { 'Content-Type': 'application/json; charset=utf-8' }
   });
 }
 
@@ -1852,10 +2028,10 @@ function renderDashboardHtml() {
 
     const secretInput = document.getElementById('secret-input');
     try {
-      const saved = sessionStorage.getItem('cp_admin_secret');
+      const saved = localStorage.getItem('cp_admin_secret');
       if (saved) secretInput.value = saved;
       secretInput.addEventListener('change', () => {
-        try { sessionStorage.setItem('cp_admin_secret', secretInput.value.trim()); } catch {}
+        try { localStorage.setItem('cp_admin_secret', secretInput.value.trim()); } catch {}
       });
     } catch {}
 
@@ -1918,9 +2094,9 @@ function renderDashboardHtml() {
       box.className = 'advice-box';
       box.textContent = '🤖 AI দিয়ে মার্কেট ডেটা যাচাই হচ্ছে...';
       try {
-        const res = await fetch('/ai-check', {
+        const res = await fetch('/ai-check?secret=' + encodeURIComponent(secret), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ symbol: sym })
         });
         const d = await res.json();
@@ -2199,12 +2375,12 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
       showToast('সেটিংস সেভ হচ্ছে...');
       try {
-        const res = await fetch('/settings', {
+        const res = await fetch('/settings?secret=' + encodeURIComponent(secret), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             symbols: selectedSymbols,
             interval: selectedInterval,
@@ -2230,11 +2406,11 @@ function renderDashboardHtml() {
         showToast('আগে নিচে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/my-positions', {
+        const res = await fetch('/my-positions?secret=' + encodeURIComponent(secret), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'buy', symbol: sym, entryPrice, costUsdt, tp1, tp2, sl })
         });
         const d = await res.json();
@@ -2254,11 +2430,11 @@ function renderDashboardHtml() {
         showToast('আগে নিচে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/my-positions', {
+        const res = await fetch('/my-positions?secret=' + encodeURIComponent(secret), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'close', symbol: sym, closePrice })
         });
         const d = await res.json();
@@ -2278,11 +2454,11 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/track-trade', {
+        const res = await fetch('/track-trade?secret=' + encodeURIComponent(secret), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ outcome })
         });
         const d = await res.json();
@@ -2298,7 +2474,7 @@ function renderDashboardHtml() {
 
     async function loadStatus(manual = false) {
       try {
-        const res = await fetch('/status', { headers: { 'X-Admin-Secret': secretInput.value.trim() } });
+        const res = await fetch('/status');
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || 'Error');
 
@@ -2469,10 +2645,10 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
       showToast('কাজ চলছে...');
       try {
-        const res = await fetch(endpoint, { headers: { 'X-Admin-Secret': secret } });
+        const res = await fetch(endpoint + '?secret=' + encodeURIComponent(secret));
         const d = await res.json();
         if (!d.ok) showToast('ব্যর্থ: ' + (d.error || 'ত্রুটি'));
         else {

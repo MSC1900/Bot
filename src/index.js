@@ -31,7 +31,7 @@ export default {
       if (path === '/') {
         return new Response(renderDashboardHtml(), {
           status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' }
         });
       }
 
@@ -50,7 +50,7 @@ export default {
       }
 
       if (path === '/ai-check' && request.method === 'POST') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const body = await request.json().catch(() => ({}));
@@ -63,6 +63,9 @@ export default {
       }
 
       if (path === '/status') {
+        if (!isAuthorized(request, env)) {
+          return jsonResponse({ ok: false, error: 'অনুমোদন প্রয়োজন। ADMIN_SECRET header দিন।' }, 401);
+        }
         const state = await loadState(env);
         const cfg = getConfig(env, state);
         const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
@@ -116,7 +119,7 @@ export default {
       }
 
       if (path === '/settings' && request.method === 'POST') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.BOT_STATE) {
@@ -162,7 +165,7 @@ export default {
       }
 
       if (path === '/my-positions' && request.method === 'POST') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.BOT_STATE) {
@@ -222,7 +225,7 @@ export default {
       }
 
       if (path === '/track-trade' && request.method === 'POST') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const body = await request.json().catch(() => ({}));
@@ -252,7 +255,7 @@ export default {
       }
 
       if (path === '/run') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         const result = await runSignalScan(env);
@@ -260,7 +263,7 @@ export default {
       }
 
       if (path === '/test-telegram') {
-        if (!isAuthorized(url, env)) {
+        if (!isAuthorized(request, env)) {
           return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
         }
         if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
@@ -328,9 +331,14 @@ function getConfig(env, state) {
   };
 }
 
-function isAuthorized(url, env) {
-  if (!env.ADMIN_SECRET) return true;
-  return url.searchParams.get('secret') === env.ADMIN_SECRET;
+function isAuthorized(request, env) {
+  // Fail closed: missing or weak admin secret never grants access.
+  if (!env || typeof env.ADMIN_SECRET !== 'string' || env.ADMIN_SECRET.length < 24) return false;
+  const supplied = request.headers.get('X-Admin-Secret') || '';
+  if (supplied.length !== env.ADMIN_SECRET.length) return false;
+  let diff = 0;
+  for (let i = 0; i < supplied.length; i++) diff |= supplied.charCodeAt(i) ^ env.ADMIN_SECRET.charCodeAt(i);
+  return diff === 0;
 }
 
 function utcDayKey() {
@@ -1521,7 +1529,7 @@ async function sendTelegram(env, htmlText) {
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj, null, 2), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
   });
 }
 
@@ -1844,10 +1852,10 @@ function renderDashboardHtml() {
 
     const secretInput = document.getElementById('secret-input');
     try {
-      const saved = localStorage.getItem('cp_admin_secret');
+      const saved = sessionStorage.getItem('cp_admin_secret');
       if (saved) secretInput.value = saved;
       secretInput.addEventListener('change', () => {
-        try { localStorage.setItem('cp_admin_secret', secretInput.value.trim()); } catch {}
+        try { sessionStorage.setItem('cp_admin_secret', secretInput.value.trim()); } catch {}
       });
     } catch {}
 
@@ -1910,9 +1918,9 @@ function renderDashboardHtml() {
       box.className = 'advice-box';
       box.textContent = '🤖 AI দিয়ে মার্কেট ডেটা যাচাই হচ্ছে...';
       try {
-        const res = await fetch('/ai-check?secret=' + encodeURIComponent(secret), {
+        const res = await fetch('/ai-check', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
           body: JSON.stringify({ symbol: sym })
         });
         const d = await res.json();
@@ -2191,12 +2199,12 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
       showToast('সেটিংস সেভ হচ্ছে...');
       try {
-        const res = await fetch('/settings?secret=' + encodeURIComponent(secret), {
+        const res = await fetch('/settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
           body: JSON.stringify({
             symbols: selectedSymbols,
             interval: selectedInterval,
@@ -2222,11 +2230,11 @@ function renderDashboardHtml() {
         showToast('আগে নিচে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/my-positions?secret=' + encodeURIComponent(secret), {
+        const res = await fetch('/my-positions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
           body: JSON.stringify({ action: 'buy', symbol: sym, entryPrice, costUsdt, tp1, tp2, sl })
         });
         const d = await res.json();
@@ -2246,11 +2254,11 @@ function renderDashboardHtml() {
         showToast('আগে নিচে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/my-positions?secret=' + encodeURIComponent(secret), {
+        const res = await fetch('/my-positions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
           body: JSON.stringify({ action: 'close', symbol: sym, closePrice })
         });
         const d = await res.json();
@@ -2270,11 +2278,11 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
       try {
-        const res = await fetch('/track-trade?secret=' + encodeURIComponent(secret), {
+        const res = await fetch('/track-trade', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': secret },
           body: JSON.stringify({ outcome })
         });
         const d = await res.json();
@@ -2290,7 +2298,7 @@ function renderDashboardHtml() {
 
     async function loadStatus(manual = false) {
       try {
-        const res = await fetch('/status');
+        const res = await fetch('/status', { headers: { 'X-Admin-Secret': secretInput.value.trim() } });
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || 'Error');
 
@@ -2461,10 +2469,10 @@ function renderDashboardHtml() {
         showToast('আগে ADMIN_SECRET লিখুন।');
         return;
       }
-      try { localStorage.setItem('cp_admin_secret', secret); } catch {}
+      try { sessionStorage.setItem('cp_admin_secret', secret); } catch {}
       showToast('কাজ চলছে...');
       try {
-        const res = await fetch(endpoint + '?secret=' + encodeURIComponent(secret));
+        const res = await fetch(endpoint, { headers: { 'X-Admin-Secret': secret } });
         const d = await res.json();
         if (!d.ok) showToast('ব্যর্থ: ' + (d.error || 'ত্রুটি'));
         else {

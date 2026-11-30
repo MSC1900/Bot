@@ -3,5 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "description": "Zero-dependency Cloudflare Worker crypto TA trading bot (RSI, EMA, Bollinger Bands, TP/SL, Telegram alerts)",
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }

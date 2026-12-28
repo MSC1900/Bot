@@ -105,6 +105,23 @@ export default {
         });
       }
 
+      if (path === '/manifest.json') {
+        return new Response(JSON.stringify({
+          name: 'CryptoPulse AI Agent',
+          short_name: 'CryptoPulse',
+          start_url: '/',
+          display: 'standalone',
+          background_color: '#0b1220',
+          theme_color: '#0f172a',
+          icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }]
+        }), { status: 200, headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
+      }
+
+      if (path === '/icon.svg') {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#0f172a"/><path d="M22 86 L46 58 L66 72 L104 34" fill="none" stroke="#22c55e" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><circle cx="104" cy="34" r="8" fill="#38bdf8"/></svg>';
+        return new Response(svg, { status: 200, headers: { 'Content-Type': 'image/svg+xml' } });
+      }
+
       if (path === '/coins') {
         const result = await fetchAllUsdtCoins();
         const existing = new Set(result.coins.map((c) => c.symbol));
@@ -159,7 +176,7 @@ export default {
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse AI Agent v11.3 (Crypto + bStocks)',
+          bot: 'CryptoPulse AI Agent v11.4 (Personal Pro)',
           mode: 'AUTONOMOUS AI AGENT + 2-WAY TELEGRAM + SELF-LEARNING',
           interval: cfg.interval,
           symbols: cfg.symbols,
@@ -199,7 +216,10 @@ export default {
             priceAlerts: state.priceAlerts || []
           },
           riskGate: {
-            newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss || Boolean(state.agentPaused),
+            newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss || Boolean(state.agentPaused) || (state.weeklyPnlUsdt || 0) <= -(cfg.capitalUsdt * 0.05),
+            weeklyDrawdownLocked: (state.weeklyPnlUsdt || 0) <= -(cfg.capitalUsdt * 0.05),
+            weeklyPnlUsdt: state.weeklyPnlUsdt || 0,
+            weeklyMaxLossUsdt: Number((cfg.capitalUsdt * 0.05).toFixed(2)),
             openPositions: Object.keys(state.myPositions || {}).length,
             maxOpenPositions: cfg.maxOpen
           }
@@ -296,6 +316,8 @@ export default {
           const pos = state.myPositions[sym];
           const closePrice = parseFloat(body.closePrice || '0');
           if (pos && closePrice > 0) {
+            const realized = (closePrice - pos.entryPrice) * (pos.qty || 0);
+            state.weeklyPnlUsdt = Number(((state.weeklyPnlUsdt || 0) + realized).toFixed(2));
             if (closePrice >= pos.entryPrice) {
               state.winsToday = (state.winsToday || 0) + 1;
               state.consecutiveLosses = 0;
@@ -330,6 +352,7 @@ export default {
           state.winsToday = 0;
           state.lossesToday = 0;
           state.consecutiveLosses = 0;
+          state.weeklyPnlUsdt = 0;
         }
 
         await saveState(env, state);
@@ -510,12 +533,23 @@ function utcDayKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function utcWeekKey() {
+  const d = new Date();
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const wk = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+}
+
 // ---------------- KV STATE ----------------
 const STATE_KEY = 'cryptopulse_signal_state_v4';
 
 async function loadState(env) {
   const defaults = {
     dayKey: utcDayKey(),
+    weekKey: utcWeekKey(),
+    weeklyPnlUsdt: 0,
     signalsToday: 0,
     winsToday: 0,
     lossesToday: 0,
@@ -548,6 +582,10 @@ async function loadState(env) {
       parsed.winsToday = 0;
       parsed.lossesToday = 0;
       parsed.consecutiveLosses = 0;
+    }
+    if (parsed.weekKey !== utcWeekKey()) {
+      parsed.weekKey = utcWeekKey();
+      parsed.weeklyPnlUsdt = 0;
     }
     if (!parsed.lastAlertBySymbol) parsed.lastAlertBySymbol = {};
     if (!parsed.slCooldownBySymbol || typeof parsed.slCooldownBySymbol !== 'object') parsed.slCooldownBySymbol = {};
@@ -1556,8 +1594,11 @@ async function runSignalScan(env) {
   }
 
   // 4) Scan BUY/SELL signals with Autonomous Pre-Alert AI Gate + Funding Rate Squeeze Guard
-  const lossStreakBlocked = (state.consecutiveLosses || 0) >= cfg.maxConsecLoss;
-  const openCount = Object.keys(state.myPositions || {}).length;
+  const weeklyLossBlocked = (state.weeklyPnlUsdt || 0) <= -(cfg.capitalUsdt * 0.05);
+  const lossStreakBlocked = (state.consecutiveLosses || 0) >= cfg.maxConsecLoss || weeklyLossBlocked;
+  const openKeys = Object.keys(state.myPositions || {});
+  const openCount = openKeys.length;
+  let openCryptoCount = openKeys.filter((s) => !isBStockSymbol(s)).length;
   let buysSentThisRun = 0;
   let aiChecksUsed = 0;
   let cachedFearGreed = undefined;
@@ -1574,6 +1615,8 @@ async function runSignalScan(env) {
       if (isBuy) {
         if (lossStreakBlocked) continue;
         if (openCount + buysSentThisRun >= cfg.maxOpen) continue;
+        // Correlation cap: max 2 simultaneous crypto altcoins (keeps 3rd slot for bStock diversification)
+        if (!isBStockSymbol(m.symbol) && openCryptoCount >= 2) continue;
         const slAt = state.slCooldownBySymbol?.[m.symbol];
         if (slAt && nowMs - slAt < cfg.slCooldownMin * 60 * 1000) continue;
         if (state.myPositions?.[m.symbol]) continue;
@@ -1721,7 +1764,7 @@ async function runSignalScan(env) {
       });
       if (state.recentSignals.length > 30) state.recentSignals.pop();
       alertsSent.push({ symbol: m.symbol, action: m.signal.action, price: m.price });
-      if (isBuy) buysSentThisRun++;
+      if (isBuy) { buysSentThisRun++; if (!isBStockSymbol(m.symbol)) openCryptoCount++; }
     }
   }
 
@@ -2592,7 +2635,10 @@ function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CryptoPulse AI Agent v11.3</title>
+  <title>CryptoPulse AI Agent v11.4</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -2788,10 +2834,13 @@ function renderDashboardHtml() {
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
-        <div class="title">CryptoPulse AI Agent v11.3</div>
+        <div class="title">CryptoPulse AI Agent v11.4</div>
         <div class="sub">Crypto + Binance bStocks + প্রো সিগন্যাল + ২-মুখী AI এজেন্ট</div>
       </div>
-      <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>
+      <div class="row" style="gap:6px;">
+        <button type="button" id="bdt-toggle-btn" class="badge b-sky" style="cursor:pointer;border:none;" onclick="toggleBdtView()">৳ BDT: চালু</button>
+        <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>
+      </div>
     </div>
     <div class="row wrap" style="gap:6px;">
       <span id="kv-badge" class="badge b-slate">KV: --</span>
@@ -2800,6 +2849,15 @@ function renderDashboardHtml() {
       <span id="cap-badge" class="badge b-sky">ব্যালেন্স: $100</span>
       <span id="us-mkt-badge" class="badge b-slate">US মার্কেট: --</span>
     </div>
+  </div>
+
+  <!-- v11.4 1-Glance Personal Action Hero Card -->
+  <div id="hero-action-card" class="card" style="border-color:#1e3a5f;background:linear-gradient(135deg,#0f172a,#132238);">
+    <div class="row" style="margin-bottom:4px;">
+      <strong style="font-size:14px;color:#38bdf8;">🎯 আজকের সেরা সিদ্ধান্ত</strong>
+      <span id="weekly-pnl-badge" class="badge b-slate">সাপ্তাহিক: $0</span>
+    </div>
+    <div id="hero-action-body" class="sub" style="color:#e2e8f0;font-size:13px;">মার্কেট বিশ্লেষণ হচ্ছে...</div>
   </div>
 
   <!-- v11 AI Agent Control & Memory Card -->
@@ -2932,6 +2990,21 @@ function renderDashboardHtml() {
     let dirtySettings = false;
     let activeDetailSymbol = 'BTCUSDT';
     let agentState = { paused: false, autoAiGate: true, webhookConfigured: false };
+    const BDT_RATE = 125.4;
+    let showBdt = true;
+    try { const s = localStorage.getItem('cp_show_bdt'); if (s !== null) showBdt = s === '1'; } catch {}
+    function fmtUsdBdt(usd) {
+      const v = Number(usd || 0);
+      const sign = v < 0 ? '-' : '';
+      const abs = Math.abs(v);
+      return sign + '$' + abs.toFixed(2) + (showBdt ? ' (৳' + Math.round(abs * BDT_RATE).toLocaleString('en-US') + ')' : '');
+    }
+    function toggleBdtView() {
+      showBdt = !showBdt;
+      try { localStorage.setItem('cp_show_bdt', showBdt ? '1' : '0'); } catch {}
+      document.getElementById('bdt-toggle-btn').textContent = showBdt ? '৳ BDT: চালু' : '৳ BDT: বন্ধ';
+      loadStatus(false);
+    }
 
     const secretInput = document.getElementById('secret-input');
     try {
@@ -3420,7 +3493,8 @@ function renderDashboardHtml() {
         aiEl.textContent = hasAi ? ('AI: ' + d.aiProviders.join('+')) : 'AI: ঐচ্ছিক';
         aiEl.className = 'badge ' + (hasAi ? 'b-green' : 'b-slate');
 
-        document.getElementById('cap-badge').textContent = 'ব্যালেন্স: $' + d.config.capitalUsdt + ' (' + d.config.tradePct + '%)';
+        document.getElementById('bdt-toggle-btn').textContent = showBdt ? '৳ BDT: চালু' : '৳ BDT: বন্ধ';
+        document.getElementById('cap-badge').textContent = 'ব্যালেন্স: ' + fmtUsdBdt(d.config.capitalUsdt) + ' (' + d.config.tradePct + '%)';
         if (d.usMarket) {
           const usEl = document.getElementById('us-mkt-badge');
           usEl.textContent = d.usMarket.label;
@@ -3483,7 +3557,7 @@ function renderDashboardHtml() {
                 '<div class="row" style="margin-bottom:4px;">' +
                   '<strong style="color:#fff;font-size:14px;">' + sym.replace('USDT', '/USDT') + '</strong>' +
                   '<span class="' + (uPnl >= 0 ? 'green' : 'red') + '" style="font-weight:700;">' +
-                    (uPnl >= 0 ? '+' : '') + '$' + uPnl.toFixed(2) + ' (' + (uPct >= 0 ? '+' : '') + uPct.toFixed(2) + '%)' +
+                    (uPnl >= 0 ? '+' : '') + fmtUsdBdt(uPnl) + ' (' + (uPct >= 0 ? '+' : '') + uPct.toFixed(2) + '%)' +
                   '</span>' +
                 '</div>' +
                 '<div class="row sub"><span>কেনা: ' + fmtPrice(p.entryPrice) + '</span><span>এখন: <b style="color:#fff;">' + fmtPrice(cur) + '</b></span></div>' +
@@ -3501,6 +3575,30 @@ function renderDashboardHtml() {
         }
 
         const actives = (d.markets || []).filter((m) => !m.error && d.symbols.includes(m.symbol) && m.signal.action !== 'HOLD');
+        const rg = d.riskGate || {};
+        const wBadge = document.getElementById('weekly-pnl-badge');
+        const wPnl = Number(rg.weeklyPnlUsdt || 0);
+        wBadge.textContent = 'সাপ্তাহিক: ' + (wPnl >= 0 ? '+' : '') + fmtUsdBdt(wPnl);
+        wBadge.className = 'badge ' + (rg.weeklyDrawdownLocked ? 'b-red' : wPnl >= 0 ? 'b-green' : 'b-amber');
+        const heroEl = document.getElementById('hero-action-body');
+        const bestBuy = actives.find((m) => m.signal.action.includes('BUY') && !m.advice?.blockedByBtc);
+        if (rg.weeklyDrawdownLocked) {
+          heroEl.innerHTML = '<b class="red">🛑 সাপ্তাহিক ৫% ড্রডাউন লক চালু!</b> এই সপ্তাহে নতুন BUY বন্ধ রাখা হয়েছে (ক্যাপিটাল সুরক্ষা)।';
+        } else if (d.agent?.paused) {
+          heroEl.innerHTML = '<b class="amber">⏸ এজেন্ট পজ করা আছে।</b> নতুন অ্যালার্ট পেতে নিচে "চালু করুন" চাপুন।';
+        } else if (tt.consecutiveLosses >= 2) {
+          heroEl.innerHTML = '<b class="red">🛑 আজ পরপর ২+ লস হয়েছে।</b> আজ আর নতুন এন্ট্রি নেবেন না — বিশ্রাম নিন।';
+        } else if (bestBuy && bestBuy.signal.levels) {
+          const lv = bestBuy.signal.levels;
+          const ord = bestBuy.advice?.recommendedUsdt || 15;
+          const riskU = ord * (lv.slPct / 100);
+          const gainU = ord * (lv.tp2Pct / 100);
+          heroEl.innerHTML = '<div style="margin-bottom:6px;"><b class="green">⭐ সেরা সুযোগ: ' + bestBuy.symbol.replace('USDT', '/USDT') + '</b> (' + bestBuy.signal.action + ')</div>' +
+            '<div>সাইজ: <b>' + fmtUsdBdt(ord) + '</b> • ঝুঁকি: <b class="red">-' + fmtUsdBdt(riskU) + '</b> • লক্ষ্য TP2: <b class="green">+' + fmtUsdBdt(gainU) + '</b></div>' +
+            '<button type="button" class="btn btn-blue" style="margin-top:8px;" data-detail-sym="' + bestBuy.symbol + '">চার্ট ও AI যাচাই দেখুন 🤖</button>';
+        } else {
+          heroEl.innerHTML = '✅ <b>অপেক্ষা করুন:</b> এই মুহূর্তে কোনো হাই-কোয়ালিটি এন্ট্রি নেই। শর্ত মিললেই Telegram-এ অ্যালার্ট পাবেন।';
+        }
         document.getElementById('active-sig-count').textContent = actives.length + ' টি';
         const actEl = document.getElementById('active-signals');
         if (actives.length === 0) {

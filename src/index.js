@@ -31,6 +31,60 @@ const DEFAULT_SYMBOLS = [
   'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT', 'DOTUSDT', 'NEARUSDT'
 ];
 
+const BSTOCK_MAP = {
+  SOXSBUSDT: { ticker: 'SOXS', name: 'Semicon Bear 3X ETF' },
+  SOXLBUSDT: { ticker: 'SOXL', name: 'Semicon Bull 3X ETF' },
+  NVDABUSDT: { ticker: 'NVDA', name: 'NVIDIA' },
+  TSLABUSDT: { ticker: 'TSLA', name: 'Tesla' },
+  COINBUSDT: { ticker: 'COIN', name: 'Coinbase' },
+  AMDBUSDT:  { ticker: 'AMD',  name: 'AMD' },
+  MSTRBUSDT: { ticker: 'MSTR', name: 'Strategy (MSTR)' },
+  QQQBUSDT:  { ticker: 'QQQ',  name: 'Invesco QQQ ETF' },
+  TQQQBUSDT: { ticker: 'TQQQ', name: 'UltraPro QQQ 3X' },
+  SPYBUSDT:  { ticker: 'SPY',  name: 'S&P 500 ETF' },
+  MSFTBUSDT: { ticker: 'MSFT', name: 'Microsoft' },
+  METABUSDT: { ticker: 'META', name: 'Meta' },
+  PLTRBUSDT: { ticker: 'PLTR', name: 'Palantir' },
+  INTCBUSDT: { ticker: 'INTC', name: 'Intel' },
+  CRCLBUSDT: { ticker: 'CRCL', name: 'Circle' },
+  MUBUSDT:   { ticker: 'MU',   name: 'Micron' },
+  SNDKBUSDT: { ticker: 'SNDK', name: 'Sandisk' },
+  AAPLBUSDT: { ticker: 'AAPL', name: 'Apple' },
+  GOOGLBUSDT:{ ticker: 'GOOGL',name: 'Alphabet' },
+  AMZNBUSDT: { ticker: 'AMZN', name: 'Amazon' }
+};
+
+function isBStockSymbol(sym) {
+  return Boolean(sym && BSTOCK_MAP[String(sym).toUpperCase()]);
+}
+
+function getUsMarketStatus() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const day = map.weekday;
+    const mins = parseInt(map.hour, 10) * 60 + parseInt(map.minute, 10);
+    if (day === 'Sat' || day === 'Sun') {
+      return { open: false, session: 'CLOSED', label: 'US মার্কেট বন্ধ 🌙 (সাপ্তাহিক ছুটি)' };
+    }
+    if (mins >= 570 && mins < 960) {
+      return { open: true, session: 'REGULAR', label: 'US মার্কেট খোলা 🟢' };
+    }
+    if ((mins >= 240 && mins < 570) || (mins >= 960 && mins < 1200)) {
+      return { open: false, session: 'EXTENDED', label: 'US প্রি/আফটার-আওয়ার 🟡' };
+    }
+    return { open: false, session: 'CLOSED', label: 'US মার্কেট বন্ধ 🌙 (অফ-আওয়ার)' };
+  } catch {
+    return { open: false, session: 'UNKNOWN', label: 'US মার্কেট' };
+  }
+}
+
 const VALID_INTERVALS = ['5m', '15m', '1h', '4h'];
 
 const FETCH_HEADERS = {
@@ -53,7 +107,12 @@ export default {
 
       if (path === '/coins') {
         const result = await fetchAllUsdtCoins();
-        return jsonResponse({ ok: true, source: result.source, count: result.coins.length, coins: result.coins });
+        const existing = new Set(result.coins.map((c) => c.symbol));
+        const bstockCoins = Object.entries(BSTOCK_MAP)
+          .filter(([sym]) => !existing.has(sym))
+          .map(([sym, meta]) => ({ symbol: sym, base: sym.replace('USDT', '') + ' (' + meta.name + ')', price: 0, quoteVolume: 1, changePct: 0, isBStock: true }));
+        const merged = [...bstockCoins, ...result.coins];
+        return jsonResponse({ ok: true, source: result.source + '+bStocks', count: merged.length, coins: merged });
       }
 
       if (path === '/coin-detail') {
@@ -74,7 +133,7 @@ export default {
         const state = await loadState(env);
         const cfg = getConfig(env, state);
         const detail = await fetchCoinFullDetail(symbol, cfg.interval);
-        const funding = await fetchFundingRate(symbol);
+        const funding = isBStockSymbol(symbol) ? null : await fetchFundingRate(symbol);
         const aiResult = await runMultiAiConsensus(env, detail, { state, funding });
         return jsonResponse({ ok: true, symbol, ...aiResult });
       }
@@ -100,7 +159,7 @@ export default {
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse AI Agent v11',
+          bot: 'CryptoPulse AI Agent v11.3 (Crypto + bStocks)',
           mode: 'AUTONOMOUS AI AGENT + 2-WAY TELEGRAM + SELF-LEARNING',
           interval: cfg.interval,
           symbols: cfg.symbols,
@@ -119,6 +178,7 @@ export default {
             tradePct: cfg.tradePct
           },
           btcGuard,
+          usMarket: getUsMarketStatus(),
           markets,
           myPositions: state.myPositions || {},
           tradeTracker: {
@@ -1012,8 +1072,60 @@ async function fetchAllUsdtCoins() {
 }
 
 // ---------------- FULL OHLCV CANDLES ----------------
+async function fetchYahooStockCandles(ticker, interval, limit = 100) {
+  const yfMap = {
+    '5m':  { iv: '5m',  range: '5d' },
+    '15m': { iv: '15m', range: '5d' },
+    '1h':  { iv: '60m', range: '1mo' },
+    '4h':  { iv: '60m', range: '1mo' },
+    '1d':  { iv: '1d',  range: '1y' }
+  };
+  const cfg = yfMap[interval] || { iv: '15m', range: '5d' };
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${cfg.iv}&range=${cfg.range}&includePrePost=true`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoPulseBot/11.3)', 'Accept': 'application/json' }
+  });
+  if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
+  const json = await res.json();
+  const r = json?.chart?.result?.[0];
+  const ts = r?.timestamp || [];
+  const q = r?.indicators?.quote?.[0] || {};
+  const candles = [];
+  for (let i = 0; i < ts.length; i++) {
+    const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i], v = q.volume?.[i] ?? 0;
+    if (o != null && h != null && l != null && c != null) {
+      candles.push({ t: ts[i] * 1000, o, h, l, c, v });
+    }
+  }
+  if (candles.length < 10) throw new Error('Yahoo insufficient candles');
+  return { source: 'Yahoo-Stock', candles: candles.slice(-limit) };
+}
+
 async function fetchFullOhlcvWithFallback(symbol, interval, limit = 100) {
   const baseAsset = symbol.replace(/USDT$/, '');
+
+  // Binance bStocks (SOXSB, NVDAB, TSLAB...): try Binance Public first, then Yahoo Finance underlying stock fallback
+  if (isBStockSymbol(symbol)) {
+    try {
+      const res = await fetch(
+        `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+        { headers: FETCH_HEADERS }
+      );
+      if (res.ok) {
+        const raw = await res.json();
+        if (Array.isArray(raw) && raw.length >= 10) {
+          return {
+            source: 'Binance-bStock',
+            candles: raw.map((k) => ({
+              t: Number(k[0]), o: parseFloat(k[1]), h: parseFloat(k[2]),
+              l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5])
+            }))
+          };
+        }
+      }
+    } catch {}
+    return await fetchYahooStockCandles(BSTOCK_MAP[symbol].ticker, interval, limit);
+  }
 
   // 1) OKX first (Cloudflare IP-তে Binance 403 দেয়, তাই OKX আগে কল করলে সাব-রিকোয়েস্ট অর্ধেক হয় ও স্পিড দ্বিগুণ হয়)
   try {
@@ -1298,17 +1410,24 @@ function enrichWithDecisionAssistant(m, btcGuard, cfg) {
   recommendedUsdt = fullOrderUsdt;
 
   if (isBuy) {
-    if (m.symbol !== 'BTCUSDT' && !btcGuard.safeToBuy) {
+    const isBStock = isBStockSymbol(m.symbol);
+    const usMkt = isBStock ? getUsMarketStatus() : null;
+    if (m.symbol !== 'BTCUSDT' && !isBStock && !btcGuard.safeToBuy) {
       blockedByBtc = true;
       recommendedUsdt = 0;
       grade = '⛔ BTC ডাম্প সতর্কতা — এখন BUY এড়িয়ে চলুন';
       entryPlan = 'BTC দ্রুত পড়ছে, তাই এখন এন্ট্রি নেবেন না। BTC স্থির হওয়া পর্যন্ত অপেক্ষা করুন।';
-    } else if (isStrong && isBullEma && btcGuard.status === 'SAFE') {
+    } else if (isBStock && usMkt && !usMkt.open) {
+      recommendedUsdt = halfOrderUsdt;
+      recommendedQty = halfOrderUsdt / m.price;
+      grade = `🇺🇸 bStock (${usMkt.label} — ৫০/৫০ এন্ট্রি)`;
+      entryPlan = `US মার্কেট বন্ধ থাকায় অফ-আওয়ারে ৫০/৫০ ধাপে $${halfOrderUsdt} (~${formatQty(recommendedQty)} ${m.symbol.replace('USDT', '')}) নিন।`;
+    } else if (isStrong && isBullEma && (isBStock || btcGuard.status === 'SAFE')) {
       recommendedUsdt = fullOrderUsdt;
       recommendedQty = fullOrderUsdt / m.price;
       grade = '⭐ সেরা সেটআপ (STRONG BUY + EMA বুলিশ + BTC স্থির)';
       entryPlan = `এখন $${fullOrderUsdt} দিয়ে ~${formatQty(recommendedQty)} ${m.symbol.replace('USDT', '')} কিনুন।`;
-    } else if (!isBullEma || btcGuard.status !== 'SAFE') {
+    } else if (!isBullEma || (!isBStock && btcGuard.status !== 'SAFE')) {
       recommendedUsdt = halfOrderUsdt;
       recommendedQty = halfOrderUsdt / m.price;
       grade = isStrong ? '⚡ মাঝারি-শক্তিশালী (৫০/৫০ এন্ট্রি)' : '⚡ সতর্ক BUY (৫০/৫০ এন্ট্রি)';
@@ -1418,7 +1537,7 @@ async function runSignalScan(env) {
       // Dynamic Position Coach: warn early if BTC dumps or momentum flips bearish before SL hits
       const coachCooldownOk = nowMs - (pos.coachWarnedAt || 0) > 45 * 60 * 1000;
       const btcDanger = btcGuard.status === 'DANGER';
-      const bearishFlip = m.indicators && m.indicators.ema9 < m.indicators.ema21 && m.indicators.macdHist < 0 && pnlPct < -0.35;
+      const bearishFlip = m.indicators && m.indicators.emaTrend === 'বেয়ারিশ ↓' && m.indicators.macdTrend === 'নেগেটিভ ↓' && pnlPct < -0.35;
       if (coachCooldownOk && (btcDanger || bearishFlip)) {
         pos.coachWarnedAt = nowMs;
         const why = btcDanger
@@ -1467,7 +1586,7 @@ async function runSignalScan(env) {
 
       // Free Futures Funding Rate Squeeze Guard (only on candidate BUY alerts)
       let funding = null;
-      if (isBuy && aiChecksUsed < 2) {
+      if (isBuy && aiChecksUsed < 2 && !isBStockSymbol(m.symbol)) {
         funding = await fetchFundingRate(m.symbol);
       }
       if (isBuy && funding && funding.squeezeRisk === 'HIGH_LONG_SQUEEZE' && m.signal.action !== 'STRONG BUY') {
@@ -1854,7 +1973,7 @@ async function handleTelegramWebhook(env, update) {
     if (action === 'ai' && sym) {
       await answerCallbackQuery(env, cb.id, `${sym.replace('USDT', '')} AI বিশ্লেষণ চলছে...`);
       const detail = await fetchCoinFullDetail(sym, cfg.interval);
-      const funding = await fetchFundingRate(sym);
+      const funding = isBStockSymbol(sym) ? null : await fetchFundingRate(sym);
       const ai = await runMultiAiConsensus(env, detail, { state, funding });
       const provLines = Object.entries(ai.providers || {}).slice(0, 4).map(([k, v]) =>
         `• <b>${k.toUpperCase()}</b>: ${v.decision} (${v.score}/100) — ${escapeHtml(v.summary_bn || '')}`
@@ -1997,7 +2116,7 @@ async function handleTelegramWebhook(env, update) {
   let targetSym = knownMatch || (tokenMatch && !ignoreWords.has(tokenMatch[1]) ? tokenMatch[1] + 'USDT' : 'BTCUSDT');
 
   const detail = await fetchCoinFullDetail(targetSym, cfg.interval);
-  const funding = await fetchFundingRate(targetSym);
+  const funding = isBStockSymbol(targetSym) ? null : await fetchFundingRate(targetSym);
   const ai = await runMultiAiConsensus(env, detail, { state, funding, fastMode: true });
   const firstProv = Object.values(ai.providers || {})[0];
   await sendTelegram(
@@ -2113,7 +2232,85 @@ async function fetchMarketSnapshot(cfg, symbol) {
     sellReasons.push(`ভলিউম স্পাইক (${volRatio.toFixed(1)}x)`);
   }
 
+  // --- v11.2 Pro Signal Engine: Candle Structure, S/R, ADX Pullback, RSI Divergence ---
+  const lastC = candles[idx];
+  const cBody = Math.abs(lastC.c - lastC.o);
+  const cRange = Math.max(lastC.h - lastC.l, 1e-12);
+  const cLowerWick = Math.min(lastC.o, lastC.c) - lastC.l;
+  const isGreenCandle = lastC.c > lastC.o;
+  const isRejectionPinBar = cLowerWick >= cBody * 1.5 && (lastC.c - lastC.l) / cRange >= 0.55;
+  const hasBullishCandle = isGreenCandle || isRejectionPinBar;
+
+  // Support & Resistance (last 40 closed candles excluding last 2)
+  const srSlice = candles.slice(Math.max(0, idx - 42), Math.max(1, idx - 2));
+  const swingHigh = srSlice.length > 0 ? Math.max(...srSlice.map((c) => c.h)) : null;
+  const swingLow = srSlice.length > 0 ? Math.min(...srSlice.map((c) => c.l)) : null;
+  const distToResPct = swingHigh && price > 0 ? ((swingHigh - price) / price) * 100 : null;
+  const distToSupPct = swingLow && price > 0 ? ((price - swingLow) / price) * 100 : null;
+
+  // 1) Support Zone Bounce (+1)
+  if (distToSupPct != null && distToSupPct >= -0.3 && distToSupPct <= 1.2 && hasBullishCandle) {
+    buyScore += 1;
+    buyReasons.push('সাপোর্ট জোন বাউন্স');
+  }
+
+  // 2) Market Regime: ADX Trending Pullback to EMA 21 (+2)
+  const regime = adx != null && adx >= 25 ? 'ট্রেন্ডিং' : adx != null && adx < 20 ? 'সাইডওয়ে' : 'স্বাভাবিক';
+  if (
+    adx != null && adx >= 25 &&
+    ema9 != null && ema21 != null && ema9 > ema21 &&
+    lastC.l <= ema21 * 1.003 && lastClose >= ema21 * 0.998 &&
+    rsi != null && rsi >= 40 && rsi <= 58 && hasBullishCandle
+  ) {
+    buyScore += 2;
+    buyReasons.push('ট্রেন্ড পুলব্যাক (EMA21 বাউন্স)');
+  }
+
+  // 3) RSI Bullish & Bearish Divergence (last 25 closed candles)
+  let bullishDiv = false;
+  let bearishDiv = false;
+  if (idx >= 25) {
+    let w1LowIdx = idx - 24, w2LowIdx = idx - 10;
+    let w1HighIdx = idx - 24, w2HighIdx = idx - 10;
+    for (let k = idx - 24; k <= idx - 11; k++) {
+      if (closes[k] < closes[w1LowIdx]) w1LowIdx = k;
+      if (closes[k] > closes[w1HighIdx]) w1HighIdx = k;
+    }
+    for (let k = idx - 10; k <= idx; k++) {
+      if (closes[k] < closes[w2LowIdx]) w2LowIdx = k;
+      if (closes[k] > closes[w2HighIdx]) w2HighIdx = k;
+    }
+    if (
+      rsiArr[w1LowIdx] != null && rsiArr[w2LowIdx] != null &&
+      closes[w2LowIdx] < closes[w1LowIdx] * 0.997 &&
+      rsiArr[w2LowIdx] > rsiArr[w1LowIdx] + 2.5 &&
+      rsiArr[w2LowIdx] < 45
+    ) {
+      bullishDiv = true;
+      buyScore += 2;
+      buyReasons.push('RSI বুলিশ ডাইভারজেন্স 🔥');
+    }
+    if (
+      rsiArr[w1HighIdx] != null && rsiArr[w2HighIdx] != null &&
+      closes[w2HighIdx] > closes[w1HighIdx] * 1.003 &&
+      rsiArr[w2HighIdx] < rsiArr[w1HighIdx] - 2.5 &&
+      rsiArr[w2HighIdx] > 55
+    ) {
+      bearishDiv = true;
+      sellScore += 2;
+      sellReasons.push('RSI বিয়ারিশ ডাইভারজেন্স ⚠️');
+    }
+  }
+
+  // 24h (or available window) pump-chase check
+  const bars24h = Math.min(idx, Math.max(1, Math.round((24 * 3600000) / intervalToMs(cfg.interval))));
+  const base24h = closes[idx - bars24h] || price;
+  const change24hPct = base24h > 0 ? ((price - base24h) / base24h) * 100 : 0;
+
   let volBlocked = false;
+  let candleBlocked = false;
+  let resBlocked = false;
+  let pumpBlocked = false;
   let action = 'HOLD';
   let reason = 'অপেক্ষায় আছে';
 
@@ -2138,8 +2335,30 @@ async function fetchMarketSnapshot(cfg, symbol) {
     volBlocked = true;
   }
 
-  // ATR-aware dynamic SL and >= 2.0 Risk/Reward TP2
-  const dynSlPct = atrPct != null ? Math.min(2.0, Math.max(cfg.slPct, atrPct * 1.4)) : cfg.slPct;
+  // v11.2 গেট ১: বুলিশ ক্যান্ডেল কনফার্মেশন (পড়ন্ত লাল ক্যান্ডেলে BUY ব্লক)
+  if (action.includes('BUY') && !hasBullishCandle) {
+    reason = 'শেষ ক্যান্ডেল লাল (Falling Knife) — সবুজ/উইক কনফার্মেশনের অপেক্ষা';
+    action = 'HOLD';
+    candleBlocked = true;
+  }
+
+  // v11.2 গেট ২: রেজিস্ট্যান্সের ঠিক নিচে (<0.85%) BUY ব্লক
+  if (action.includes('BUY') && distToResPct != null && distToResPct > 0 && distToResPct < 0.85) {
+    reason = `রেজিস্ট্যান্সের ($${formatSmartPrice(swingHigh)}) খুব কাছে (${distToResPct.toFixed(2)}%) — BUY বাতিল`;
+    action = 'HOLD';
+    resBlocked = true;
+  }
+
+  // v11.2 গেট ৩: >+15% পাম্প-চেজ ব্লক (টপ-এ আটকে যাওয়া রোধ)
+  if (action.includes('BUY') && change24hPct >= 15) {
+    reason = `ইতিমধ্যে +${change24hPct.toFixed(1)}% পাম্প করেছে — টপ-এ BUY বাতিল`;
+    action = 'HOLD';
+    pumpBlocked = true;
+  }
+
+  // ATR-aware dynamic SL (BTC/ETH max 2.2%, volatile altcoins max 3.5%) and >= 2.0 Risk/Reward TP2
+  const maxSlCap = (symbol === 'BTCUSDT' || symbol === 'ETHUSDT') ? 2.2 : 3.5;
+  const dynSlPct = atrPct != null ? Math.min(maxSlCap, Math.max(cfg.slPct, atrPct * 1.4)) : cfg.slPct;
   const dynTp1Pct = Math.max(cfg.tp1Pct, dynSlPct * 1.15);
   const dynTp2Pct = Math.max(cfg.tp2Pct, dynSlPct * 2.1); // Enforces R:R >= 2.0
   const rr = Number((dynTp2Pct / dynSlPct).toFixed(1));
@@ -2159,19 +2378,27 @@ async function fetchMarketSnapshot(cfg, symbol) {
 
   return {
     symbol,
+    isBStock: isBStockSymbol(symbol),
+    bStockName: BSTOCK_MAP[symbol]?.name || null,
     source,
     price,
     change3Pct,
+    change24hPct: Number(change24hPct.toFixed(2)),
     indicators: {
       rsi: rsi != null ? Number(rsi.toFixed(2)) : null,
       emaTrend,
       macdTrend,
       atrPct: atrPct != null ? Number(atrPct.toFixed(2)) : null,
       adx: adx != null ? Number(adx.toFixed(1)) : null,
-      volRatio: Number(volRatio.toFixed(2))
+      regime,
+      volRatio: Number(volRatio.toFixed(2)),
+      swingHigh,
+      swingLow,
+      bullishDiv,
+      bearishDiv
     },
     recentCandles: rawCandles.slice(-4).map((c) => ({ t: c.t, h: c.h, l: c.l })),
-    signal: { action, buyScore, sellScore, reason, levels, volBlocked }
+    signal: { action, buyScore, sellScore, reason, levels, volBlocked, candleBlocked, resBlocked, pumpBlocked }
   };
 }
 
@@ -2365,7 +2592,7 @@ function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CryptoPulse AI Agent v11</title>
+  <title>CryptoPulse AI Agent v11.3</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -2561,8 +2788,8 @@ function renderDashboardHtml() {
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
-        <div class="title">CryptoPulse AI Agent v11</div>
-        <div class="sub">অটো AI গেট + ২-মুখী Telegram + মেমরি + পজিশন কোচ</div>
+        <div class="title">CryptoPulse AI Agent v11.3</div>
+        <div class="sub">Crypto + Binance bStocks + প্রো সিগন্যাল + ২-মুখী AI এজেন্ট</div>
       </div>
       <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>
     </div>
@@ -2571,6 +2798,7 @@ function renderDashboardHtml() {
       <span id="tg-badge" class="badge b-slate">Telegram: --</span>
       <span id="ai-badge" class="badge b-slate">AI: --</span>
       <span id="cap-badge" class="badge b-sky">ব্যালেন্স: $100</span>
+      <span id="us-mkt-badge" class="badge b-slate">US মার্কেট: --</span>
     </div>
   </div>
 
@@ -2655,6 +2883,7 @@ function renderDashboardHtml() {
     <div class="row" style="gap:6px;margin-top:8px;">
       <input id="coin-search-input" type="text" placeholder="সব কয়েন খুঁজুন (PEPE, WIF, RENDER...)" style="margin-bottom:0;" oninput="filterBinanceCoins()" onfocus="loadAllBinanceCoins()" />
       <button type="button" class="btn btn-dark" style="width:auto;white-space:nowrap;font-size:12px;" onclick="selectTop15Coins()">Top 15</button>
+      <button type="button" class="btn btn-blue" style="width:auto;white-space:nowrap;font-size:12px;" onclick="addPopularBStocks()">+ bStocks 🇺🇸</button>
     </div>
     <div id="binance-search-results" class="search-list"></div>
 
@@ -3037,6 +3266,20 @@ function renderDashboardHtml() {
       }).join('');
     }
 
+    function addPopularBStocks() {
+      const picks = ['SOXSBUSDT', 'NVDABUSDT', 'TSLABUSDT', 'COINBUSDT', 'AMDBUSDT', 'QQQBUSDT'];
+      let added = 0;
+      for (const s of picks) {
+        if (!selectedSymbols.includes(s) && selectedSymbols.length < 15) {
+          selectedSymbols.push(s);
+          added++;
+        }
+      }
+      dirtySettings = true;
+      renderSettingsUI();
+      showToast(added > 0 ? (added + 'টি bStock যোগ হয়েছে! নিচে সেভ করুন।') : 'সর্বোচ্চ ১৫টি কয়েন পূর্ণ — আগে কয়েকটি বাদ দিন।');
+    }
+
     async function selectTop15Coins() {
       await loadAllBinanceCoins();
       if (allBinanceCoins.length === 0) return;
@@ -3178,6 +3421,11 @@ function renderDashboardHtml() {
         aiEl.className = 'badge ' + (hasAi ? 'b-green' : 'b-slate');
 
         document.getElementById('cap-badge').textContent = 'ব্যালেন্স: $' + d.config.capitalUsdt + ' (' + d.config.tradePct + '%)';
+        if (d.usMarket) {
+          const usEl = document.getElementById('us-mkt-badge');
+          usEl.textContent = d.usMarket.label;
+          usEl.className = 'badge ' + (d.usMarket.open ? 'b-green' : 'b-amber');
+        }
 
         const btcBox = document.getElementById('btc-guard-banner');
         const g = d.btcGuard || { status: 'CAUTION', label: 'যাচাই হচ্ছে...' };
@@ -3306,10 +3554,10 @@ function renderDashboardHtml() {
           const sigLabel = blocked ? '⚠ ঝুঁকিপূর্ণ' : m.signal.action;
           return (
             '<div class="coin-row" data-detail-sym="' + m.symbol + '">' +
-              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> <span class="sub">/USDT • চার্ট 📊</span>' +
+              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> ' + (m.isBStock ? '<span class="badge b-sky" style="font-size:9px;padding:1px 5px;">🇺🇸 bStock</span> ' : '') + '<span class="sub">/USDT • চার্ট 📊</span>' +
                 '<div class="sub">RSI ' + (m.indicators.rsi ?? '--') + ' • EMA ' + (m.indicators.emaTrend || '--') + ' • ATR ' + (m.indicators.atrPct ?? '--') + '%</div>' +
                 '<div class="sub">ADX ' + (m.indicators.adx ?? '--') + (m.htf ? ' • ' + m.htf.tf + ' ' + (m.htf.trend === 'UP' ? 'আপ ✅' : m.htf.trend === 'WEAK' ? 'দুর্বল ⚠️' : 'ডাউন ❌') : '') + '</div>' +
-                ((m.signal.htfBlocked || m.signal.volBlocked) ? '<div class="sub" style="color:#fbbf24;">⛔ ' + String(m.signal.reason).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</div>' : '') +
+                ((m.signal.htfBlocked || m.signal.volBlocked || m.signal.candleBlocked || m.signal.resBlocked || m.signal.pumpBlocked) ? '<div class="sub" style="color:#fbbf24;">⛔ ' + String(m.signal.reason).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</div>' : '') +
               '</div>' +
               '<div style="text-align:right;">' +
                 '<div style="font-weight:700;color:#fff;font-variant-numeric:tabular-nums;">' + fmtPrice(m.price) + '</div>' +

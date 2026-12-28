@@ -1,5 +1,12 @@
 /**
- * CryptoPulse Real-Market Signal Bot v9 (Cloudflare-Native Best Edition)
+ * CryptoPulse AI Agent v11 (All-Free Autonomous Crypto Signal Agent — Cloudflare-Native)
+ * v11 Upgrades on top of v10.1:
+ *  1) Autonomous Pre-Alert AI Gate (vetoes NO_TRADE traps before Telegram alert)
+ *  2) 2-Way Telegram AI Chat + Inline Buttons (/telegram-webhook + /setup-webhook)
+ *  3) Auto-Verified Signal Win-Rate Tracker + AI Memory per coin in KV
+ *  4) Dynamic Position Coach + Auto Break-Even SL after TP1
+ *  5) Free Futures Funding Rate & Long-Squeeze Guard (OKX -> Gate.io)
+ *  6) Proactive BD-Time Morning/Night Briefings (9 AM & 9 PM UTC+6) + Custom Price Alerts
  * ------------------------------------------------------------------------
  * v8-এর সব ফিচারের সাথে Python অডিট থেকে নেওয়া সেরা ২টি ফিচার যুক্ত করা হয়েছে:
  *  ১) ATR (14) ডায়নামিক Stop-Loss, মিনিমাম ২:১ Risk/Reward (R:R) ও ফি-বাফারসহ সম্ভাব্য লস হিসাব
@@ -67,7 +74,8 @@ export default {
         const state = await loadState(env);
         const cfg = getConfig(env, state);
         const detail = await fetchCoinFullDetail(symbol, cfg.interval);
-        const aiResult = await runMultiAiConsensus(env, detail);
+        const funding = await fetchFundingRate(symbol);
+        const aiResult = await runMultiAiConsensus(env, detail, { state, funding });
         return jsonResponse({ ok: true, symbol, ...aiResult });
       }
 
@@ -92,8 +100,8 @@ export default {
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse All-Free AI Pro v10.1',
-          mode: 'SIGNAL + ATR R:R + AI CHECK',
+          bot: 'CryptoPulse AI Agent v11',
+          mode: 'AUTONOMOUS AI AGENT + 2-WAY TELEGRAM + SELF-LEARNING',
           interval: cfg.interval,
           symbols: cfg.symbols,
           validIntervals: VALID_INTERVALS,
@@ -122,8 +130,16 @@ export default {
           signalsToday: state.signalsToday || 0,
           lastRunAt: state.lastRunAt || null,
           adminSecretSet: Boolean(env.ADMIN_SECRET),
+          agent: {
+            paused: Boolean(state.agentPaused),
+            autoAiGate: state.autoAiGate !== false,
+            webhookConfigured: Boolean(state.webhookUrl),
+            lastBriefingSlot: state.lastBriefingSlot || null,
+            signalStats: state.signalStats || {},
+            priceAlerts: state.priceAlerts || []
+          },
           riskGate: {
-            newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss,
+            newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss || Boolean(state.agentPaused),
             openPositions: Object.keys(state.myPositions || {}).length,
             maxOpenPositions: cfg.maxOpen
           }
@@ -289,14 +305,83 @@ export default {
         const cfg = getConfig(env, state);
         const sent = await sendTelegram(
           env,
-          `📡 <b>CryptoPulse All-Free AI Pro v10.1 চালু!</b>\n` +
+          `🤖 <b>CryptoPulse AI Agent v11 চালু!</b>\n` +
             `টাইমফ্রেম: <b>${cfg.interval}</b> | ব্যালেন্স: <b>$${cfg.capitalUsdt} (${cfg.tradePct}%/ট্রেড)</b>\n` +
-            `নতুন সুবিধা: <b>ATR ডায়নামিক SL + ২:১ R:R চেক + ১-ট্যাপ AI কনফার্মেশন!</b>`
+            `নতুন সুবিধা: <b>অটো AI গেট + ২-মুখী Telegram চ্যাট + উইন-রেট মেমরি + পজিশন কোচ + Funding গার্ড!</b>`
         );
         if (!sent.ok) {
           return jsonResponse({ ok: false, error: sent.error || 'Telegram API ব্যর্থ হয়েছে।' }, 500);
         }
         return jsonResponse({ ok: true, message: 'Telegram টেস্ট মেসেজ সফলভাবে পাঠানো হয়েছে!' });
+      }
+
+      if (path === '/setup-webhook') {
+        if (!isAuthorized(url, env, request)) {
+          return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
+        }
+        if (!env.TELEGRAM_BOT_TOKEN) {
+          return jsonResponse({ ok: false, error: 'TELEGRAM_BOT_TOKEN সেট করা নেই।' }, 400);
+        }
+        const webhookUrl = `${url.origin}/telegram-webhook`;
+        const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: webhookUrl, allowed_updates: ['message', 'callback_query'] })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          return jsonResponse({ ok: false, error: data.description || 'Webhook সেট ব্যর্থ হয়েছে।' }, 500);
+        }
+        const state = await loadState(env);
+        state.webhookUrl = webhookUrl;
+        await saveState(env, state);
+        return jsonResponse({ ok: true, webhookUrl, message: 'Telegram ২-মুখী AI চ্যাট ও বাটন চালু হয়েছে! এখন বটকে মেসেজ করে /help লিখুন।' });
+      }
+
+      if (path === '/telegram-webhook' && request.method === 'POST') {
+        const update = await request.json().catch(() => null);
+        if (update) {
+          await handleTelegramWebhook(env, update);
+        }
+        return jsonResponse({ ok: true });
+      }
+
+      if (path === '/price-alerts' && request.method === 'POST') {
+        if (!isAuthorized(url, env, request)) {
+          return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
+        }
+        const body = await request.json().catch(() => ({}));
+        const state = await loadState(env);
+        if (body.action === 'delete') {
+          state.priceAlerts = (state.priceAlerts || []).filter((a) => a.id !== body.id);
+          await saveState(env, state);
+          return jsonResponse({ ok: true, priceAlerts: state.priceAlerts, message: 'প্রাইস অ্যালার্ট মুছে ফেলা হয়েছে।' });
+        }
+        const rawSym = String(body.symbol || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const sym = rawSym && !rawSym.endsWith('USDT') ? rawSym + 'USDT' : rawSym;
+        const targetPrice = parseFloat(body.targetPrice);
+        if (!sym || !Number.isFinite(targetPrice) || targetPrice <= 0) {
+          return jsonResponse({ ok: false, error: 'সঠিক কয়েন ও টার্গেট দাম দিন।' }, 400);
+        }
+        const added = await addCustomPriceAlert(env, state, sym, targetPrice);
+        return jsonResponse({ ok: true, alert: added, priceAlerts: state.priceAlerts, message: `${sym.replace('USDT', '')} $${formatSmartPrice(targetPrice)} অ্যালার্ট সেট হয়েছে!` });
+      }
+
+      if (path === '/agent-toggle' && request.method === 'POST') {
+        if (!isAuthorized(url, env, request)) {
+          return jsonResponse({ ok: false, error: 'ভুল ADMIN_SECRET দেওয়া হয়েছে।' }, 401);
+        }
+        const body = await request.json().catch(() => ({}));
+        const state = await loadState(env);
+        if (typeof body.agentPaused === 'boolean') state.agentPaused = body.agentPaused;
+        if (typeof body.autoAiGate === 'boolean') state.autoAiGate = body.autoAiGate;
+        await saveState(env, state);
+        return jsonResponse({
+          ok: true,
+          agentPaused: state.agentPaused,
+          autoAiGate: state.autoAiGate,
+          message: state.agentPaused ? 'অটো অ্যালার্ট পজ করা হয়েছে।' : 'এজেন্ট সেটিংস আপডেট হয়েছে!'
+        });
       }
 
       return jsonResponse({ ok: false, error: 'Not Found' }, 404);
@@ -349,7 +434,9 @@ function getConfig(env, state) {
     adxMin: Math.max(0, parseFloat(env.ADX_MIN || '20')),
     minVolRatio: Math.max(0, parseFloat(env.MIN_VOL_RATIO || '0.7')),
     useHtfFilter: String(env.HTF_FILTER || 'true').toLowerCase() !== 'false',
-    sellAlertsAll: String(env.SELL_ALERTS_ALL || 'false').toLowerCase() === 'true'
+    sellAlertsAll: String(env.SELL_ALERTS_ALL || 'false').toLowerCase() === 'true',
+    autoAiGate: state ? (state.autoAiGate !== false) : true,
+    agentPaused: Boolean(state && state.agentPaused)
   };
 }
 
@@ -381,7 +468,14 @@ async function loadState(env) {
     recentSignals: [],
     customSymbols: null,
     customInterval: null,
-    lastRunAt: null
+    lastRunAt: null,
+    agentPaused: false,
+    autoAiGate: true,
+    webhookUrl: null,
+    lastBriefingSlot: null,
+    signalStats: {},
+    priceAlerts: [],
+    pendingSignals: {}
   };
   if (!env.BOT_STATE) return defaults;
   try {
@@ -399,6 +493,9 @@ async function loadState(env) {
     if (!parsed.slCooldownBySymbol || typeof parsed.slCooldownBySymbol !== 'object') parsed.slCooldownBySymbol = {};
     if (!parsed.myPositions || typeof parsed.myPositions !== 'object') parsed.myPositions = {};
     if (!Array.isArray(parsed.recentSignals)) parsed.recentSignals = [];
+    if (!parsed.signalStats || typeof parsed.signalStats !== 'object') parsed.signalStats = {};
+    if (!Array.isArray(parsed.priceAlerts)) parsed.priceAlerts = [];
+    if (!parsed.pendingSignals || typeof parsed.pendingSignals !== 'object') parsed.pendingSignals = {};
     return { ...defaults, ...parsed };
   } catch {
     return defaults;
@@ -701,7 +798,7 @@ async function callCloudflareAi(aiBinding, payload) {
   return JSON.parse(txt.slice(start, end + 1));
 }
 
-async function runMultiAiConsensus(env, detail) {
+async function runMultiAiConsensus(env, detail, opts = {}) {
   const hasAny = Boolean(
     env.GEMINI_API_KEY || env.GROQ_API_KEY || env.OPENROUTER_API_KEY ||
     env.GITHUB_TOKEN || env.CEREBRAS_API_KEY || env.MISTRAL_API_KEY ||
@@ -716,14 +813,22 @@ async function runMultiAiConsensus(env, detail) {
     };
   }
 
-  const fearGreed = await fetchFearAndGreed();
+  const fearGreed = opts.fearGreed !== undefined ? opts.fearGreed : await fetchFearAndGreed();
+  const symStat = opts.state?.signalStats?.[detail.symbol] || null;
   const payload = {
     symbol: detail.symbol,
     interval: detail.interval,
     price: detail.price,
     fear_and_greed_index: fearGreed,
-    yearly_range: detail.yearly,
-    day24h: detail.day24h,
+    funding_rate: opts.funding || null,
+    past_signal_memory: symStat ? {
+      total: symStat.total || 0,
+      wins: (symStat.tp1 || 0) + (symStat.tp2 || 0),
+      losses: symStat.sl || 0,
+      winRatePct: symStat.total ? Number((((symStat.tp1 || 0) + (symStat.tp2 || 0)) / symStat.total * 100).toFixed(0)) : null
+    } : null,
+    yearly_range: detail.yearly || null,
+    day24h: detail.day24h || null,
     indicators: detail.indicators
   };
 
@@ -745,14 +850,14 @@ async function runMultiAiConsensus(env, detail) {
         .catch((e) => { errors.groq = e.message; })
     );
   }
-  if (env.OPENROUTER_API_KEY) {
+  if (!opts.fastMode && env.OPENROUTER_API_KEY) {
     tasks.push(
       callOpenRouter(env.OPENROUTER_API_KEY, env.OPENROUTER_MODEL || 'openrouter/free', payload)
         .then((r) => { results.openrouter = r; })
         .catch((e) => { errors.openrouter = e.message; })
     );
   }
-  if (env.GITHUB_TOKEN) {
+  if (!opts.fastMode && env.GITHUB_TOKEN) {
     tasks.push(
       callCompatModels(
         'https://models.github.ai/inference/chat/completions',
@@ -762,7 +867,7 @@ async function runMultiAiConsensus(env, detail) {
       ).then((r) => { results.github = r; }).catch((e) => { errors.github = e.message; })
     );
   }
-  if (env.CEREBRAS_API_KEY) {
+  if (!opts.fastMode && env.CEREBRAS_API_KEY) {
     tasks.push(
       callCompatModels(
         'https://api.cerebras.ai/v1/chat/completions',
@@ -772,7 +877,7 @@ async function runMultiAiConsensus(env, detail) {
       ).then((r) => { results.cerebras = r; }).catch((e) => { errors.cerebras = e.message; })
     );
   }
-  if (env.MISTRAL_API_KEY) {
+  if (!opts.fastMode && env.MISTRAL_API_KEY) {
     tasks.push(
       callCompatModels(
         'https://api.mistral.ai/v1/chat/completions',
@@ -782,7 +887,7 @@ async function runMultiAiConsensus(env, detail) {
       ).then((r) => { results.mistral = r; }).catch((e) => { errors.mistral = e.message; })
     );
   }
-  if (env.SAMBANOVA_API_KEY) {
+  if (!opts.fastMode && env.SAMBANOVA_API_KEY) {
     tasks.push(
       callCompatModels(
         'https://api.sambanova.ai/v1/chat/completions',
@@ -1248,6 +1353,13 @@ async function runSignalScan(env) {
   const cooldownMs = cfg.cooldownMin * 60 * 1000;
   const alertsSent = [];
 
+  // 1) Auto-verify past BUY signals (Self-Learning Win-Rate Memory)
+  autoVerifyRecentSignals(state, marketMap, cfg.interval, nowMs);
+
+  // 2) Check custom price alerts
+  await checkCustomPriceAlerts(env, state, marketMap, alertsSent);
+
+  // 3) Track open positions: TP1 (+ auto Break-Even SL), TP2, SL, and Dynamic Position Coach
   for (const sym of Object.keys(state.myPositions || {})) {
     const pos = state.myPositions[sym];
     const m = marketMap[sym];
@@ -1256,7 +1368,6 @@ async function runSignalScan(env) {
     const p = m.price;
     const pnlPct = ((p - pos.entryPrice) / pos.entryPrice) * 100;
 
-    // শেষ কয়েকটা ক্যান্ডেলের High/Low (পজিশন খোলার পর থেকে) — ৫ মিনিটের মাঝের ওয়িক ধরার জন্য
     const openedMs = pos.openedAt ? Date.parse(pos.openedAt) : 0;
     const ivMs = intervalToMs(cfg.interval);
     const rel = (m.recentCandles || []).filter((c) => c.t + ivMs > openedMs);
@@ -1265,11 +1376,14 @@ async function runSignalScan(env) {
 
     if (!pos.tp1Notified && hi >= pos.tp1) {
       pos.tp1Notified = true;
+      pos.breakEvenActive = true;
+      pos.originalSl = pos.originalSl || pos.sl;
+      pos.sl = pos.entryPrice;
       await sendTelegram(
         env,
         `🎯 <b>TP1 হিট! — ${sym.replace('USDT', '/USDT')}</b>\n` +
           `বর্তমান দাম: <b>$${formatSmartPrice(p)}</b> (+${pnlPct.toFixed(2)}%)\n` +
-          `✅ এখন ৫০% বিক্রি করে প্রফিট তুলুন এবং বাকি ৫০%-এর Stop-Loss এন্ট্রি দামে (<b>$${formatSmartPrice(pos.entryPrice)}</b>) তুলে আনুন!`
+          `✅ এখন ৫০% বিক্রি করে প্রফিট তুলুন। আপনার ট্র্যাকড Stop-Loss অটোমেটিক ব্রেক-ইভেন (<b>$${formatSmartPrice(pos.entryPrice)}</b>)-এ তুলে দেওয়া হয়েছে!`
       );
       alertsSent.push({ symbol: sym, action: 'MY_TP1_HIT', price: p });
     } else if (!pos.tp2Notified && hi >= pos.tp2) {
@@ -1283,95 +1397,618 @@ async function runSignalScan(env) {
       alertsSent.push({ symbol: sym, action: 'MY_TP2_HIT', price: p });
     } else if (!pos.slNotified && lo <= pos.sl) {
       pos.slNotified = true;
-      state.slCooldownBySymbol = { ...(state.slCooldownBySymbol || {}), [sym]: nowMs };
+      if (!pos.breakEvenActive) {
+        state.slCooldownBySymbol = { ...(state.slCooldownBySymbol || {}), [sym]: nowMs };
+      }
       await sendTelegram(
         env,
-        `🛑 <b>Stop-Loss সতর্কতা — ${sym.replace('USDT', '/USDT')}</b>\n` +
-          `বর্তমান দাম: <b>$${formatSmartPrice(p)}</b> (${pnlPct.toFixed(2)}%)\n` +
-          `⚠️ আপনার SL (<b>$${formatSmartPrice(pos.sl)}</b>) ছুঁয়েছে — এক্সিট করুন।`
+        pos.breakEvenActive
+          ? `🛡 <b>ব্রেক-ইভেন SL ছুঁয়েছে — ${sym.replace('USDT', '/USDT')}</b>\n` +
+              `বর্তমান দাম: <b>$${formatSmartPrice(p)}</b> (${pnlPct.toFixed(2)}%)\n` +
+              `✅ বাকি অংশ এন্ট্রি দামে (<b>$${formatSmartPrice(pos.sl)}</b>) ক্লোজ করে প্রফিট নিরাপদ রাখুন।`
+          : `🛑 <b>Stop-Loss সতর্কতা — ${sym.replace('USDT', '/USDT')}</b>\n` +
+              `বর্তমান দাম: <b>$${formatSmartPrice(p)}</b> (${pnlPct.toFixed(2)}%)\n` +
+              `⚠️ আপনার SL (<b>$${formatSmartPrice(pos.sl)}</b>) ছুঁয়েছে — এক্সিট করুন।`
       );
-      alertsSent.push({ symbol: sym, action: 'MY_SL_HIT', price: p });
+      alertsSent.push({ symbol: sym, action: pos.breakEvenActive ? 'MY_BE_HIT' : 'MY_SL_HIT', price: p });
+    } else if (!pos.slNotified && !pos.tp2Notified) {
+      // Dynamic Position Coach: warn early if BTC dumps or momentum flips bearish before SL hits
+      const coachCooldownOk = nowMs - (pos.coachWarnedAt || 0) > 45 * 60 * 1000;
+      const btcDanger = btcGuard.status === 'DANGER';
+      const bearishFlip = m.indicators && m.indicators.ema9 < m.indicators.ema21 && m.indicators.macdHist < 0 && pnlPct < -0.35;
+      if (coachCooldownOk && (btcDanger || bearishFlip)) {
+        pos.coachWarnedAt = nowMs;
+        const why = btcDanger
+          ? `BTC হঠাৎ ডাম্প করছে (${btcGuard.label})`
+          : `চার্টে EMA 9/21 ও MACD বিয়ারিশ হয়ে গেছে (PnL ${pnlPct.toFixed(2)}%)`;
+        await sendTelegram(
+          env,
+          `🧠 <b>AI পজিশন কোচ সতর্কতা — ${sym.replace('USDT', '/USDT')}</b>\n` +
+            `কারণ: ${why}\n` +
+            `বর্তমান দাম: <b>$${formatSmartPrice(p)}</b> | আপনার SL: <b>$${formatSmartPrice(pos.sl)}</b>\n` +
+            `💡 পরামর্শ: ফুল SL হিট হওয়ার আগে SL টাইট করুন অথবা আংশিক এক্সিট ভাবুন।`
+        );
+        alertsSent.push({ symbol: sym, action: 'COACH_WARN', price: p });
+      }
     }
   }
 
-  // নতুন BUY বন্ধ রাখার শর্ত (সার্ভারে কার্যকর — শুধু UI সতর্কতা নয়)
+  // 4) Scan BUY/SELL signals with Autonomous Pre-Alert AI Gate + Funding Rate Squeeze Guard
   const lossStreakBlocked = (state.consecutiveLosses || 0) >= cfg.maxConsecLoss;
   const openCount = Object.keys(state.myPositions || {}).length;
   let buysSentThisRun = 0;
+  let aiChecksUsed = 0;
+  let cachedFearGreed = undefined;
 
-  for (const m of markets) {
-    if (!cfg.symbols.includes(m.symbol)) continue;
-    if (m.error || !m.signal || m.signal.action === 'HOLD') continue;
-    if (m.advice?.blockedByBtc) continue;
+  if (!cfg.agentPaused) {
+    for (const m of markets) {
+      if (!cfg.symbols.includes(m.symbol)) continue;
+      if (m.error || !m.signal || m.signal.action === 'HOLD') continue;
+      if (m.advice?.blockedByBtc) continue;
 
-    // SELL অ্যালার্ট শুধু যে কয়েন আপনি ট্র্যাক করছেন তার জন্য (স্পটে না থাকা কয়েনের SELL অকেজো)
-    if (!m.signal.action.includes('BUY') && !cfg.sellAlertsAll && !state.myPositions?.[m.symbol]) continue;
+      if (!m.signal.action.includes('BUY') && !cfg.sellAlertsAll && !state.myPositions?.[m.symbol]) continue;
 
-    if (m.signal.action.includes('BUY')) {
-      if (lossStreakBlocked) continue;
-      if (openCount + buysSentThisRun >= cfg.maxOpen) continue;
-      const slAt = state.slCooldownBySymbol?.[m.symbol];
-      if (slAt && nowMs - slAt < cfg.slCooldownMin * 60 * 1000) continue;
-      if (state.myPositions?.[m.symbol]) continue; // ইতিমধ্যে এই কয়েনে পজিশন আছে
+      const isBuy = m.signal.action.includes('BUY');
+      if (isBuy) {
+        if (lossStreakBlocked) continue;
+        if (openCount + buysSentThisRun >= cfg.maxOpen) continue;
+        const slAt = state.slCooldownBySymbol?.[m.symbol];
+        if (slAt && nowMs - slAt < cfg.slCooldownMin * 60 * 1000) continue;
+        if (state.myPositions?.[m.symbol]) continue;
+      }
+
+      const lastSent = state.lastAlertBySymbol[m.symbol];
+      if (lastSent && lastSent.action === m.signal.action && nowMs - lastSent.ts < cooldownMs) {
+        continue;
+      }
+
+      // Free Futures Funding Rate Squeeze Guard (only on candidate BUY alerts)
+      let funding = null;
+      if (isBuy && aiChecksUsed < 2) {
+        funding = await fetchFundingRate(m.symbol);
+      }
+      if (isBuy && funding && funding.squeezeRisk === 'HIGH_LONG_SQUEEZE' && m.signal.action !== 'STRONG BUY') {
+        state.lastAlertBySymbol[m.symbol] = { action: 'FUNDING_BLOCKED', ts: nowMs };
+        continue;
+      }
+
+      // Autonomous Pre-Alert AI Gate (up to 2 per cron cycle to stay within CF subrequest limits)
+      let aiGate = null;
+      if (isBuy && cfg.autoAiGate && aiChecksUsed < 2) {
+        if (cachedFearGreed === undefined) {
+          cachedFearGreed = await fetchFearAndGreed();
+        }
+        aiChecksUsed++;
+        aiGate = await runMultiAiConsensus(env, {
+          symbol: m.symbol,
+          interval: cfg.interval,
+          price: m.price,
+          indicators: m.indicators
+        }, { state, funding, fearGreed: cachedFearGreed, fastMode: true });
+
+        if (aiGate && aiGate.configured && aiGate.decision === 'NO_TRADE') {
+          state.lastAlertBySymbol[m.symbol] = { action: m.signal.action, ts: nowMs };
+          state.recentSignals.unshift({
+            time: new Date().toISOString(),
+            symbol: m.symbol,
+            action: 'AI_VETOED',
+            grade: '🤖 AI ব্লক (ট্র্যাপ/নিউজ)',
+            price: m.price,
+            tp1: m.signal.levels?.tp1,
+            tp2: m.signal.levels?.tp2,
+            sl: m.signal.levels?.sl,
+            rr: m.signal.levels?.rr,
+            rsi: m.indicators.rsi,
+            reason: `AI Veto (${aiGate.agreement})`,
+            status: 'VETOED'
+          });
+          if (state.recentSignals.length > 30) state.recentSignals.pop();
+          continue;
+        }
+      }
+
+      const lv = m.signal.levels;
+      const icon = m.signal.action === 'STRONG BUY' ? '🚀' : isBuy ? '🟢' : m.signal.action === 'STRONG SELL' ? '🔻' : '🔴';
+
+      // Per-coin historical win-rate memory note
+      const stat = state.signalStats?.[m.symbol];
+      let memLine = '';
+      if (stat && stat.total >= 2) {
+        const wins = (stat.tp1 || 0) + (stat.tp2 || 0);
+        const wr = Math.round((wins / stat.total) * 100);
+        memLine = `🧠 মেমরি (${m.symbol.replace('USDT', '')}): <b>${wr}% জয়</b> (${wins}/${stat.total})${wr < 45 ? ' ⚠️ সতর্ক থাকুন' : ''}\n`;
+      }
+
+      let fundingLine = '';
+      if (funding && funding.ratePct !== null) {
+        const fTag = funding.squeezeRisk === 'HIGH_LONG_SQUEEZE'
+          ? ' ⚠️ হাই লং চাপ'
+          : funding.squeezeRisk === 'SHORT_SQUEEZE_TAILWIND'
+            ? ' 🔥 শর্ট স্কুইজ সম্ভাবনা'
+            : ' স্বাভাবিক';
+        fundingLine = `📊 Funding Rate: <b>${funding.ratePct >= 0 ? '+' : ''}${funding.ratePct}%</b> (${fTag})\n`;
+      }
+
+      let aiLine = '';
+      if (aiGate && aiGate.configured && aiGate.decision !== 'ERROR') {
+        const firstProv = Object.values(aiGate.providers || {})[0];
+        aiLine = `🤖 AI গেট: <b>${aiGate.decision}</b> (${aiGate.agreement})` +
+          (firstProv?.news_bn ? `\n📰 নিউজ: ${escapeHtml(firstProv.news_bn)}` : '') + `\n`;
+      }
+
+      const msg =
+        `${icon} <b>${m.signal.action} — ${m.symbol.replace('USDT', '/USDT')}</b>\n` +
+        `🏅 মান: <b>${m.advice?.grade || m.signal.action}</b>\n` +
+        `⏱ টাইমফ্রেম: <b>${cfg.interval}</b> (${m.source})\n` +
+        `💰 এন্ট্রি: <b>$${formatSmartPrice(m.price)}</b>\n` +
+        (lv
+          ? `🎯 TP 1 (+${lv.tp1Pct}%): <b>$${formatSmartPrice(lv.tp1)}</b>\n` +
+            `🎯 TP 2 (+${lv.tp2Pct}% | R:R 1:${lv.rr}): <b>$${formatSmartPrice(lv.tp2)}</b>\n` +
+            `🛑 ATR Stop-Loss (-${lv.slPct}%): <b>$${formatSmartPrice(lv.sl)}</b>\n`
+          : '') +
+        aiLine +
+        fundingLine +
+        memLine +
+        `📌 পরামর্শ: ${m.advice?.entryPlan || ''}\n` +
+        (m.htf ? `📈 বড় ট্রেন্ড (${m.htf.tf}): <b>${m.htf.trend === 'UP' ? 'আপট্রেন্ড ✅' : m.htf.trend === 'WEAK' ? 'দুর্বল ⚠️' : 'ডাউন ❌'}</b>` + (m.indicators?.adx != null ? ` | ADX: <b>${m.indicators.adx}</b>` : '') + `\n` : '') +
+        `🛡 BTC অবস্থা: ${btcGuard.label}\n` +
+        `🔗 <a href="https://www.binance.com/en/trade/${m.symbol.replace('USDT', '_USDT')}?type=spot">Binance-এ ট্রেড করুন</a>`;
+
+      const replyMarkup = isBuy && lv ? {
+        inline_keyboard: [
+          [
+            { text: '✅ কিনেছি লগ করো', callback_data: `buy:${m.symbol}` },
+            { text: '🤖 AI ডিপ চেক', callback_data: `ai:${m.symbol}` }
+          ],
+          [
+            { text: '❌ ৬০ মি. মিউট', callback_data: `ignore:${m.symbol}` }
+          ]
+        ]
+      } : null;
+
+      if (isBuy && lv) {
+        state.pendingSignals[m.symbol] = {
+          price: m.price,
+          tp1: lv.tp1,
+          tp2: lv.tp2,
+          sl: lv.sl,
+          recommendedUsdt: m.advice?.recommendedUsdt || Number(((cfg.capitalUsdt * cfg.tradePct) / 100).toFixed(2)),
+          ts: nowMs
+        };
+      }
+
+      await sendTelegram(env, msg, replyMarkup);
+
+      state.lastAlertBySymbol[m.symbol] = { action: m.signal.action, ts: nowMs };
+      state.signalsToday = (state.signalsToday || 0) + 1;
+      state.recentSignals.unshift({
+        time: new Date().toISOString(),
+        symbol: m.symbol,
+        action: m.signal.action,
+        grade: m.advice?.grade || m.signal.action,
+        price: m.price,
+        tp1: lv?.tp1,
+        tp2: lv?.tp2,
+        sl: lv?.sl,
+        rr: lv?.rr,
+        rsi: m.indicators.rsi,
+        reason: m.signal.reason,
+        aiDecision: aiGate?.decision || null,
+        status: isBuy ? 'OPEN' : 'INFO',
+        tp1Hit: false
+      });
+      if (state.recentSignals.length > 30) state.recentSignals.pop();
+      alertsSent.push({ symbol: m.symbol, action: m.signal.action, price: m.price });
+      if (isBuy) buysSentThisRun++;
     }
-
-    const lastSent = state.lastAlertBySymbol[m.symbol];
-    if (lastSent && lastSent.action === m.signal.action && nowMs - lastSent.ts < cooldownMs) {
-      continue;
-    }
-
-    const isBuy = m.signal.action.includes('BUY');
-    const lv = m.signal.levels;
-    const icon = m.signal.action === 'STRONG BUY' ? '🚀' : isBuy ? '🟢' : m.signal.action === 'STRONG SELL' ? '🔻' : '🔴';
-
-    const msg =
-      `${icon} <b>${m.signal.action} — ${m.symbol.replace('USDT', '/USDT')}</b>\n` +
-      `🏅 মান: <b>${m.advice?.grade || m.signal.action}</b>\n` +
-      `⏱ টাইমফ্রেম: <b>${cfg.interval}</b> (${m.source})\n` +
-      `💰 এন্ট্রি: <b>$${formatSmartPrice(m.price)}</b>\n` +
-      (lv
-        ? `🎯 TP 1 (+${lv.tp1Pct}%): <b>$${formatSmartPrice(lv.tp1)}</b>\n` +
-          `🎯 TP 2 (+${lv.tp2Pct}% | R:R 1:${lv.rr}): <b>$${formatSmartPrice(lv.tp2)}</b>\n` +
-          `🛑 ATR Stop-Loss (-${lv.slPct}%): <b>$${formatSmartPrice(lv.sl)}</b>\n`
-        : '') +
-      `📌 পরামর্শ: ${m.advice?.entryPlan || ''}\n` +
-      (m.htf ? `📈 বড় ট্রেন্ড (${m.htf.tf}): <b>${m.htf.trend === 'UP' ? 'আপট্রেন্ড ✅' : m.htf.trend === 'WEAK' ? 'দুর্বল ⚠️' : 'ডাউন ❌'}</b>` + (m.indicators?.adx != null ? ` | ADX: <b>${m.indicators.adx}</b>` : '') + `\n` : '') +
-      `🛡 BTC অবস্থা: ${btcGuard.label}\n` +
-      `🔗 <a href="https://www.binance.com/en/trade/${m.symbol.replace('USDT', '_USDT')}?type=spot">Binance-এ ট্রেড করুন</a>`;
-
-    await sendTelegram(env, msg);
-
-    state.lastAlertBySymbol[m.symbol] = { action: m.signal.action, ts: nowMs };
-    state.signalsToday = (state.signalsToday || 0) + 1;
-    state.recentSignals.unshift({
-      time: new Date().toISOString(),
-      symbol: m.symbol,
-      action: m.signal.action,
-      grade: m.advice?.grade || m.signal.action,
-      price: m.price,
-      tp1: lv?.tp1,
-      tp2: lv?.tp2,
-      sl: lv?.sl,
-      rr: lv?.rr,
-      rsi: m.indicators.rsi,
-      reason: m.signal.reason
-    });
-    if (state.recentSignals.length > 30) state.recentSignals.pop();
-    alertsSent.push({ symbol: m.symbol, action: m.signal.action, price: m.price });
-    if (isBuy) buysSentThisRun++;
   }
+
+  // 5) Proactive BD-Time Morning (9 AM) & Night (9 PM) Market Briefing
+  await maybeSendDailyBriefing(env, state, cfg, btcGuard, markets, cachedFearGreed);
 
   await saveState(env, state);
   return {
-    scanned: cfg.symbols.length,
-    btcStatus: btcGuard.status,
-    newBuysPaused: lossStreakBlocked,
+    scanned: markets.length,
+    btcGuard: btcGuard.status,
     alertsSentCount: alertsSent.length,
     alertsSent
   };
 }
 
-// ---------------- LIVE PUBLIC MARKET DATA + TA + ATR R:R ----------------
+// ---------------- v11 AGENT HELPERS (FUNDING, SELF-LEARNING, ALERTS, BRIEFING, 2-WAY TELEGRAM) ----------------
+function escapeHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function fetchFundingRate(symbol) {
+  const base = symbol.replace(/USDT$/i, '').toUpperCase();
+  // 1) OKX Public Futures Funding Rate
+  try {
+    const res = await fetch(`https://www.okx.com/api/v5/public/funding-rate?instId=${base}-USDT-SWAP`, { headers: FETCH_HEADERS });
+    if (res.ok) {
+      const json = await res.json();
+      const row = json?.data?.[0];
+      if (row && row.fundingRate !== undefined) {
+        const ratePct = Number((parseFloat(row.fundingRate) * 100).toFixed(4));
+        return {
+          source: 'OKX',
+          ratePct,
+          squeezeRisk: ratePct >= 0.05 ? 'HIGH_LONG_SQUEEZE' : ratePct <= -0.02 ? 'SHORT_SQUEEZE_TAILWIND' : 'NORMAL'
+        };
+      }
+    }
+  } catch {}
+  // 2) Gate.io Public Futures Fallback
+  try {
+    const res = await fetch(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${base}_USDT`, { headers: FETCH_HEADERS });
+    if (res.ok) {
+      const json = await res.json();
+      if (json && json.funding_rate !== undefined) {
+        const ratePct = Number((parseFloat(json.funding_rate) * 100).toFixed(4));
+        return {
+          source: 'Gate.io',
+          ratePct,
+          squeezeRisk: ratePct >= 0.05 ? 'HIGH_LONG_SQUEEZE' : ratePct <= -0.02 ? 'SHORT_SQUEEZE_TAILWIND' : 'NORMAL'
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function autoVerifyRecentSignals(state, marketMap, interval, nowMs) {
+  const ivMs = intervalToMs(interval);
+  const stats = state.signalStats || {};
+  for (const sig of state.recentSignals || []) {
+    if (sig.status !== 'OPEN' || !sig.action?.includes('BUY')) continue;
+    const m = marketMap[sig.symbol];
+    if (!m || !m.price || !sig.tp1 || !sig.sl) continue;
+
+    const sigMs = Date.parse(sig.time || '');
+    if (!Number.isFinite(sigMs)) continue;
+    const ageHours = (nowMs - sigMs) / 3600000;
+    const rel = (m.recentCandles || []).filter((c) => c.t + ivMs > sigMs);
+    const hi = Math.max(m.price, ...rel.map((c) => c.h));
+    const lo = Math.min(m.price, ...rel.map((c) => c.l));
+
+    if (!stats[sig.symbol]) stats[sig.symbol] = { tp1: 0, tp2: 0, sl: 0, total: 0 };
+
+    if (sig.tp2 && hi >= sig.tp2) {
+      sig.status = 'TP2_WIN';
+      stats[sig.symbol].tp2 += 1;
+      stats[sig.symbol].total += 1;
+    } else if (!sig.tp1Hit && hi >= sig.tp1) {
+      sig.tp1Hit = true;
+      if (ageHours >= 6) {
+        sig.status = 'TP1_WIN';
+        stats[sig.symbol].tp1 += 1;
+        stats[sig.symbol].total += 1;
+      }
+    } else if (!sig.tp1Hit && lo <= sig.sl) {
+      sig.status = 'SL_LOSS';
+      stats[sig.symbol].sl += 1;
+      stats[sig.symbol].total += 1;
+    } else if (ageHours >= 24) {
+      if (sig.tp1Hit) {
+        sig.status = 'TP1_WIN';
+        stats[sig.symbol].tp1 += 1;
+        stats[sig.symbol].total += 1;
+      } else {
+        sig.status = 'EXPIRED';
+      }
+    }
+  }
+  state.signalStats = stats;
+}
+
+async function addCustomPriceAlert(env, state, sym, targetPrice) {
+  let curPrice = null;
+  try {
+    const snap = await fetchMarketSnapshot({ interval: '15m', rsiBuy: 35, rsiSell: 68, tp1Pct: 0.8, tp2Pct: 1.6, slPct: 0.6, adxMin: 20, minVolRatio: 0.7 }, sym);
+    if (snap && snap.price) curPrice = snap.price;
+  } catch {}
+  const direction = curPrice !== null && targetPrice < curPrice ? 'below' : 'above';
+  const alert = {
+    id: `${sym}_${Date.now().toString(36)}`,
+    symbol: sym,
+    targetPrice,
+    direction,
+    createdAt: new Date().toISOString()
+  };
+  state.priceAlerts = [...(state.priceAlerts || []).slice(-14), alert];
+  await saveState(env, state);
+  return alert;
+}
+
+async function checkCustomPriceAlerts(env, state, marketMap, alertsSent) {
+  const remaining = [];
+  for (const a of state.priceAlerts || []) {
+    const m = marketMap[a.symbol];
+    const price = m?.price;
+    if (!price) {
+      remaining.push(a);
+      continue;
+    }
+    const hit = a.direction === 'below' ? price <= a.targetPrice : price >= a.targetPrice;
+    if (hit) {
+      await sendTelegram(
+        env,
+        `🔔 <b>কাস্টম প্রাইস অ্যালার্ট — ${a.symbol.replace('USDT', '/USDT')}</b>\n` +
+          `টার্গেট: <b>$${formatSmartPrice(a.targetPrice)}</b> (${a.direction === 'below' ? 'নিচে নেমেছে' : 'উপরে উঠেছে'})\n` +
+          `বর্তমান দাম: <b>$${formatSmartPrice(price)}</b>`
+      );
+      alertsSent.push({ symbol: a.symbol, action: 'PRICE_ALERT', price });
+    } else {
+      remaining.push(a);
+    }
+  }
+  state.priceAlerts = remaining;
+}
+
+function getBdBriefingSlot() {
+  const bd = new Date(Date.now() + 6 * 3600 * 1000);
+  const dateKey = bd.toISOString().slice(0, 10);
+  const hr = bd.getUTCHours();
+  const min = bd.getUTCMinutes();
+  if (hr === 9 && min < 25) return `${dateKey}_AM`;
+  if (hr === 21 && min < 25) return `${dateKey}_PM`;
+  return null;
+}
+
+async function buildBriefingText(state, cfg, btcGuard, markets, fearGreed) {
+  const fg = fearGreed || await fetchFearAndGreed();
+  const ranked = markets
+    .filter((m) => !m.error && cfg.symbols.includes(m.symbol))
+    .sort((a, b) => (b.signal?.score || 0) - (a.signal?.score || 0))
+    .slice(0, 3);
+
+  const openKeys = Object.keys(state.myPositions || {});
+  const statsVals = Object.values(state.signalStats || {});
+  const tot = statsVals.reduce((s, x) => s + (x.total || 0), 0);
+  const wins = statsVals.reduce((s, x) => s + (x.tp1 || 0) + (x.tp2 || 0), 0);
+  const wrStr = tot > 0 ? `${Math.round((wins / tot) * 100)}% (${wins}/${tot})` : 'ডেটা জমছে';
+
+  const topLines = ranked.map((m) =>
+    `• <b>${m.symbol.replace('USDT', '')}</b>: $${formatSmartPrice(m.price)} | RSI ${m.indicators?.rsi ?? '--'} | <b>${m.signal?.action || 'HOLD'}</b>`
+  ).join('\n');
+
+  return (
+    `🌅 <b>CryptoPulse AI মার্কেট ব্রিফিং</b>\n` +
+    `🛡 BTC গার্ড: <b>${btcGuard.label}</b> (${btcGuard.price ? '$' + formatSmartPrice(btcGuard.price) : '--'})\n` +
+    (fg ? `🧭 Fear &amp; Greed: <b>${fg.value}/100 (${fg.label})</b>\n` : '') +
+    `📊 ওপেন পজিশন: <b>${openKeys.length} টি</b> | অটো উইন-রেট: <b>${wrStr}</b>\n\n` +
+    `🔥 <b>টপ ৩ কয়েন (${cfg.interval}):</b>\n${topLines || 'কোনো ডেটা নেই'}\n\n` +
+    `💬 যেকোনো কয়েন বিশ্লেষণ করতে শুধু নাম লিখুন (যেমন: <code>SOL কেমন আছে?</code>)`
+  );
+}
+
+async function maybeSendDailyBriefing(env, state, cfg, btcGuard, markets, cachedFearGreed) {
+  if (cfg.agentPaused) return;
+  const slot = getBdBriefingSlot();
+  if (!slot || state.lastBriefingSlot === slot) return;
+  const text = await buildBriefingText(state, cfg, btcGuard, markets, cachedFearGreed);
+  const sent = await sendTelegram(env, text);
+  if (sent.ok) {
+    state.lastBriefingSlot = slot;
+  }
+}
+
+async function answerCallbackQuery(env, callbackQueryId, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !callbackQueryId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: callbackQueryId, text: String(text || '').slice(0, 180) })
+    });
+  } catch {}
+}
+
+async function handleTelegramWebhook(env, update) {
+  const allowedChat = String(env.TELEGRAM_CHAT_ID || '').trim();
+  const cb = update.callback_query;
+  if (cb) {
+    const chatId = String(cb.message?.chat?.id || '');
+    if (allowedChat && chatId !== allowedChat) return;
+    const data = String(cb.data || '');
+    const [action, sym] = data.split(':');
+    const state = await loadState(env);
+    const cfg = getConfig(env, state);
+
+    if (action === 'buy' && sym) {
+      const pending = state.pendingSignals?.[sym];
+      let entry = pending?.price;
+      let tp1 = pending?.tp1;
+      let tp2 = pending?.tp2;
+      let sl = pending?.sl;
+      let costUsdt = pending?.recommendedUsdt || Number(((cfg.capitalUsdt * cfg.tradePct) / 100).toFixed(2));
+      if (!entry) {
+        const snap = await fetchMarketSnapshot(cfg, sym);
+        entry = snap?.price;
+        tp1 = snap?.signal?.levels?.tp1 || entry * (1 + cfg.tp1Pct / 100);
+        tp2 = snap?.signal?.levels?.tp2 || entry * (1 + cfg.tp2Pct / 100);
+        sl = snap?.signal?.levels?.sl || entry * (1 - cfg.slPct / 100);
+      }
+      if (entry > 0) {
+        state.myPositions[sym] = {
+          symbol: sym,
+          entryPrice: entry,
+          costUsdt,
+          qty: costUsdt / entry,
+          tp1, tp2, sl,
+          originalSl: sl,
+          breakEvenActive: false,
+          tp1Notified: false, tp2Notified: false, slNotified: false,
+          openedAt: new Date().toISOString()
+        };
+        await saveState(env, state);
+        await answerCallbackQuery(env, cb.id, `${sym.replace('USDT', '')} পজিশন লগ হয়েছে!`);
+        await sendTelegram(env, `✅ <b>${sym.replace('USDT', '/USDT')} ট্র্যাকিং শুরু!</b>\nএন্ট্রি: <b>$${formatSmartPrice(entry)}</b> | সাইজ: <b>$${costUsdt}</b>\nTP1: $${formatSmartPrice(tp1)} | SL: $${formatSmartPrice(sl)}`, null, chatId);
+      }
+      return;
+    }
+
+    if (action === 'ai' && sym) {
+      await answerCallbackQuery(env, cb.id, `${sym.replace('USDT', '')} AI বিশ্লেষণ চলছে...`);
+      const detail = await fetchCoinFullDetail(sym, cfg.interval);
+      const funding = await fetchFundingRate(sym);
+      const ai = await runMultiAiConsensus(env, detail, { state, funding });
+      const provLines = Object.entries(ai.providers || {}).slice(0, 4).map(([k, v]) =>
+        `• <b>${k.toUpperCase()}</b>: ${v.decision} (${v.score}/100) — ${escapeHtml(v.summary_bn || '')}`
+      ).join('\n');
+      await sendTelegram(
+        env,
+        `🤖 <b>AI ডিপ চেক — ${sym.replace('USDT', '/USDT')}</b>\n` +
+          `চূড়ান্ত রায়: <b>${ai.decision}</b> (${ai.agreement || '--'})\n` +
+          (funding ? `📊 Funding Rate: <b>${funding.ratePct}%</b>\n` : '') +
+          `\n${provLines || 'কোনো AI উত্তর পাওয়া যায়নি।'}`,
+        null, chatId
+      );
+      return;
+    }
+
+    if (action === 'ignore' && sym) {
+      state.lastAlertBySymbol[sym] = { action: 'MUTED', ts: Date.now() + 30 * 60 * 1000 };
+      await saveState(env, state);
+      await answerCallbackQuery(env, cb.id, `${sym.replace('USDT', '')} ৬০ মিনিটের জন্য মিউট করা হয়েছে।`);
+      return;
+    }
+    return;
+  }
+
+  const msg = update.message;
+  if (!msg || !msg.text) return;
+  const chatId = String(msg.chat?.id || '');
+  if (allowedChat && chatId !== allowedChat) return;
+
+  const text = msg.text.trim();
+  const state = await loadState(env);
+  const cfg = getConfig(env, state);
+
+  if (text === '/start' || text === '/help') {
+    await sendTelegram(
+      env,
+      `🤖 <b>CryptoPulse AI Agent v11 কমান্ডসমূহ:</b>\n` +
+        `• <code>/brief</code> — লাইভ মার্কেট ব্রিফিং\n` +
+        `• <code>/scan</code> — এখনই সব কয়েন স্ক্যান করুন\n` +
+        `• <code>/my</code> — আপনার ওপেন পজিশন ও লাভ/লস\n` +
+        `• <code>/stats</code> — অটো সিগন্যাল উইন-রেট মেমরি\n` +
+        `• <code>/alert BTC 95000</code> — কাস্টম প্রাইস অ্যালার্ট\n` +
+        `• <code>/alerts</code> — চালু প্রাইস অ্যালার্ট তালিকা\n` +
+        `• <code>/pause</code> বা <code>/resume</code> — অ্যালার্ট চালু/বন্ধ\n\n` +
+        `💬 <b>অথবা সরাসরি প্রশ্ন করুন:</b> যেমন <i>"SOL এখন কেনা যাবে?"</i> বা <i>"ETH analysis"</i>`,
+      null, chatId
+    );
+    return;
+  }
+
+  if (text === '/pause' || text === '/resume') {
+    state.agentPaused = text === '/pause';
+    await saveState(env, state);
+    await sendTelegram(env, state.agentPaused ? '⏸ অটো BUY অ্যালার্ট পজ করা হয়েছে। চালু করতে <code>/resume</code> লিখুন।' : '▶️ অটো BUY অ্যালার্ট আবার চালু হয়েছে!', null, chatId);
+    return;
+  }
+
+  if (text === '/my') {
+    const keys = Object.keys(state.myPositions || {});
+    if (keys.length === 0) {
+      await sendTelegram(env, '📭 এখন কোনো ওপেন পজিশন ট্র্যাক করা হচ্ছে না।', null, chatId);
+      return;
+    }
+    const { markets } = await scanAllMarketsWithBtcGuard(cfg, state);
+    const map = Object.fromEntries(markets.map((m) => [m.symbol, m]));
+    const lines = keys.map((sym) => {
+      const p = state.myPositions[sym];
+      const cur = map[sym]?.price ?? p.entryPrice;
+      const pct = (((cur - p.entryPrice) / p.entryPrice) * 100).toFixed(2);
+      return `• <b>${sym.replace('USDT', '')}</b>: এন্ট্রি $${formatSmartPrice(p.entryPrice)} → এখন <b>$${formatSmartPrice(cur)}</b> (${Number(pct) >= 0 ? '+' : ''}${pct}%)${p.breakEvenActive ? ' 🛡BE' : ''}`;
+    });
+    await sendTelegram(env, `💼 <b>আপনার ওপেন পজিশন (${keys.length} টি):</b>\n${lines.join('\n')}`, null, chatId);
+    return;
+  }
+
+  if (text === '/stats') {
+    const entries = Object.entries(state.signalStats || {}).filter(([, v]) => (v.total || 0) > 0);
+    if (entries.length === 0) {
+      await sendTelegram(env, '📊 এখনো অটো-ভেরিফাইড সিগন্যাল ডেটা জমেনি। নতুন BUY সিগন্যাল এলেই অটো হিসাব শুরু হবে।', null, chatId);
+      return;
+    }
+    const lines = entries.map(([sym, v]) => {
+      const w = (v.tp1 || 0) + (v.tp2 || 0);
+      const wr = Math.round((w / v.total) * 100);
+      return `• <b>${sym.replace('USDT', '')}</b>: ${wr}% জয় (TP1:${v.tp1} TP2:${v.tp2} SL:${v.sl})`;
+    });
+    await sendTelegram(env, `🧠 <b>AI মেমরি — সিগন্যাল উইন-রেট:</b>\n${lines.join('\n')}`, null, chatId);
+    return;
+  }
+
+  if (text === '/alerts' || text === '/clearalerts') {
+    if (text === '/clearalerts') {
+      state.priceAlerts = [];
+      await saveState(env, state);
+      await sendTelegram(env, '🗑 সব কাস্টম প্রাইস অ্যালার্ট মুছে ফেলা হয়েছে।', null, chatId);
+      return;
+    }
+    const list = state.priceAlerts || [];
+    if (list.length === 0) {
+      await sendTelegram(env, '🔔 কোনো কাস্টম প্রাইস অ্যালার্ট সেট নেই। উদাহরণ: <code>/alert BTC 95000</code>', null, chatId);
+      return;
+    }
+    const lines = list.map((a) => `• <b>${a.symbol.replace('USDT', '')}</b> ${a.direction === 'below' ? '≤' : '≥'} <b>$${formatSmartPrice(a.targetPrice)}</b>`);
+    await sendTelegram(env, `🔔 <b>চালু প্রাইস অ্যালার্ট:</b>\n${lines.join('\n')}\n\nসব মুছতে: <code>/clearalerts</code>`, null, chatId);
+    return;
+  }
+
+  if (text.toLowerCase().startsWith('/alert ')) {
+    const parts = text.split(/\s+/);
+    const rawSym = String(parts[1] || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const target = parseFloat(parts[2]);
+    if (!rawSym || !Number.isFinite(target) || target <= 0) {
+      await sendTelegram(env, '⚠️ সঠিক ফরম্যাট: <code>/alert SOL 180</code>', null, chatId);
+      return;
+    }
+    const sym = rawSym.endsWith('USDT') ? rawSym : rawSym + 'USDT';
+    const a = await addCustomPriceAlert(env, state, sym, target);
+    await sendTelegram(env, `🔔 অ্যালার্ট সেট হয়েছে: <b>${sym.replace('USDT', '/USDT')}</b> ${a.direction === 'below' ? 'নিচে' : 'উপরে'} <b>$${formatSmartPrice(target)}</b> হলে জানাবো।`, null, chatId);
+    return;
+  }
+
+  if (text === '/scan') {
+    const res = await runSignalScan(env);
+    await sendTelegram(env, `✅ স্ক্যান সম্পন্ন! (${res.scanned} কয়েন, BTC: ${res.btcGuard}, নতুন অ্যালার্ট: ${res.alertsSentCount} টি)`, null, chatId);
+    return;
+  }
+
+  if (text === '/brief') {
+    const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
+    const brief = await buildBriefingText(state, cfg, btcGuard, markets, null);
+    await sendTelegram(env, brief, null, chatId);
+    return;
+  }
+
+  // Natural-language AI coin analysis chat
+  const upper = text.toUpperCase();
+  const knownMatch = (cfg.symbols || DEFAULT_SYMBOLS).find((s) => upper.includes(s.replace('USDT', '')));
+  const tokenMatch = upper.match(/\b([A-Z]{2,8})(?:USDT)?\b/);
+  const ignoreWords = new Set(['BUY', 'SELL', 'HOLD', 'AI', 'BOT', 'THE', 'HOW', 'NOW', 'FOR', 'PRICE', 'NEWS', 'CHECK', 'MARKET']);
+  let targetSym = knownMatch || (tokenMatch && !ignoreWords.has(tokenMatch[1]) ? tokenMatch[1] + 'USDT' : 'BTCUSDT');
+
+  const detail = await fetchCoinFullDetail(targetSym, cfg.interval);
+  const funding = await fetchFundingRate(targetSym);
+  const ai = await runMultiAiConsensus(env, detail, { state, funding, fastMode: true });
+  const firstProv = Object.values(ai.providers || {})[0];
+  await sendTelegram(
+    env,
+    `🤖 <b>AI বিশ্লেষণ — ${targetSym.replace('USDT', '/USDT')}</b>\n` +
+      `💰 দাম: <b>$${formatSmartPrice(detail.price)}</b> | RSI: <b>${detail.indicators?.rsi ?? '--'}</b>\n` +
+      (funding ? `📊 Funding: <b>${funding.ratePct}%</b>\n` : '') +
+      `🎯 AI রায়: <b>${ai.decision}</b> (${ai.agreement || '--'})\n` +
+      (firstProv?.summary_bn ? `\n📝 ${escapeHtml(firstProv.summary_bn)}` : '') +
+      (firstProv?.news_bn ? `\n📰 ${escapeHtml(firstProv.news_bn)}` : ''),
+    null, chatId
+  );
+}
+
 async function fetchMarketSnapshot(cfg, symbol) {
   const { source, candles: rawCandles } = await fetchFullOhlcvWithFallback(symbol, cfg.interval, 100);
   // শেষ ক্যান্ডেল এখনো চলমান — ইন্ডিকেটর/সিগন্যাল শুধু ক্লোজড ক্যান্ডেল দিয়ে (repaint বন্ধ)
@@ -1683,20 +2320,23 @@ function formatQty(q) {
 }
 
 // ---------------- TELEGRAM ALERTS ----------------
-async function sendTelegram(env, htmlText) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
+async function sendTelegram(env, htmlText, replyMarkup = null, chatIdOverride = null) {
+  const targetChatId = chatIdOverride || env.TELEGRAM_CHAT_ID;
+  if (!env.TELEGRAM_BOT_TOKEN || !targetChatId) {
     return { ok: false, error: 'Missing Telegram credentials' };
   }
   try {
+    const bodyObj = {
+      chat_id: targetChatId,
+      text: htmlText,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    };
+    if (replyMarkup) bodyObj.reply_markup = replyMarkup;
     const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: env.TELEGRAM_CHAT_ID,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true
-      })
+      body: JSON.stringify(bodyObj)
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
@@ -1722,7 +2362,7 @@ function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CryptoPulse All-Free AI Pro v10.1</title>
+  <title>CryptoPulse AI Agent v11</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -1918,8 +2558,8 @@ function renderDashboardHtml() {
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
-        <div class="title">CryptoPulse All-Free AI Pro v10.1</div>
-        <div class="sub">ATR ২:১ R:R + ক্যান্ডেল চার্ট + ১-ট্যাপ AI যাচাই</div>
+        <div class="title">CryptoPulse AI Agent v11</div>
+        <div class="sub">অটো AI গেট + ২-মুখী Telegram + মেমরি + পজিশন কোচ</div>
       </div>
       <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>
     </div>
@@ -1928,6 +2568,20 @@ function renderDashboardHtml() {
       <span id="tg-badge" class="badge b-slate">Telegram: --</span>
       <span id="ai-badge" class="badge b-slate">AI: --</span>
       <span id="cap-badge" class="badge b-sky">ব্যালেন্স: $100</span>
+    </div>
+  </div>
+
+  <!-- v11 AI Agent Control & Memory Card -->
+  <div class="card">
+    <div class="row wrap" style="margin-bottom:8px;">
+      <strong style="font-size:14px;">🤖 AI এজেন্ট কন্ট্রোল ও মেমরি</strong>
+      <span id="agent-status-badge" class="badge b-green">এজেন্ট: সক্রিয়</span>
+    </div>
+    <div id="winrate-summary" class="sub" style="margin-bottom:8px;">অটো সিগন্যাল উইন-রেট: ডেটা জমছে...</div>
+    <div class="grid-3">
+      <button type="button" id="btn-auto-ai" class="btn btn-blue" onclick="toggleAgentFlag('autoAiGate')">অটো AI: চালু</button>
+      <button type="button" id="btn-pause-agent" class="btn btn-dark" onclick="toggleAgentFlag('agentPaused')">অ্যালার্ট পজ</button>
+      <button type="button" id="btn-setup-wh" class="btn btn-primary" onclick="runAction('/setup-webhook')">২-মুখী চ্যাট ✓</button>
     </div>
   </div>
 
@@ -2014,6 +2668,20 @@ function renderDashboardHtml() {
     </div>
   </div>
 
+  <!-- Custom Price Alerts -->
+  <div class="card">
+    <div class="row" style="margin-bottom:8px;">
+      <strong style="font-size:14px;">🔔 কাস্টম প্রাইস অ্যালার্ট</strong>
+      <span id="alert-count" class="sub">0 টি</span>
+    </div>
+    <div class="grid-3" style="margin-bottom:8px;">
+      <input id="alert-sym" type="text" placeholder="কয়েন (BTC)" style="margin-bottom:0;" />
+      <input id="alert-price" type="number" step="any" placeholder="দাম ($)" style="margin-bottom:0;" />
+      <button type="button" class="btn btn-primary" onclick="addPriceAlertUI()">সেট করুন</button>
+    </div>
+    <div id="price-alerts-list" class="sub">কোনো প্রাইস অ্যালার্ট সেট নেই।</div>
+  </div>
+
   <!-- Recent Signals History -->
   <div class="card">
     <div class="row" style="margin-bottom:6px;">
@@ -2031,6 +2699,7 @@ function renderDashboardHtml() {
     let countdown = 15;
     let dirtySettings = false;
     let activeDetailSymbol = 'BTCUSDT';
+    let agentState = { paused: false, autoAiGate: true, webhookConfigured: false };
 
     const secretInput = document.getElementById('secret-input');
     try {
@@ -2512,6 +3181,30 @@ function renderDashboardHtml() {
         btcBox.className = 'banner ' + (g.status === 'SAFE' ? 'safe' : g.status === 'DANGER' ? 'danger' : 'caution');
         document.getElementById('btc-guard-text').textContent = g.label + (g.price ? ' (' + fmtPrice(g.price) + ')' : '');
 
+        if (d.agent) {
+          agentState = d.agent;
+          const asb = document.getElementById('agent-status-badge');
+          asb.textContent = d.agent.paused ? 'এজেন্ট: পজড' : (d.agent.webhookConfigured ? '২-মুখী চ্যাট চালু ✓' : 'এজেন্ট: সক্রিয়');
+          asb.className = 'badge ' + (d.agent.paused ? 'b-amber' : 'b-green');
+          document.getElementById('btn-auto-ai').textContent = d.agent.autoAiGate ? 'অটো AI: চালু' : 'অটো AI: বন্ধ';
+          document.getElementById('btn-pause-agent').textContent = d.agent.paused ? 'চালু করুন ▶' : 'অ্যালার্ট পজ ⏸';
+          const statsArr = Object.entries(d.agent.signalStats || {}).filter(([, v]) => (v.total || 0) > 0);
+          const totS = statsArr.reduce((s, [, v]) => s + (v.total || 0), 0);
+          const winS = statsArr.reduce((s, [, v]) => s + (v.tp1 || 0) + (v.tp2 || 0), 0);
+          document.getElementById('winrate-summary').innerHTML = totS > 0
+            ? '🧠 অটো সিগন্যাল উইন-রেট: <b class="green">' + Math.round((winS / totS) * 100) + '%</b> (' + winS + '/' + totS + ' জয়) • ' +
+              statsArr.slice(0, 4).map(([k, v]) => k.replace('USDT', '') + ' ' + Math.round((((v.tp1 || 0) + (v.tp2 || 0)) / v.total) * 100) + '%').join(' | ')
+            : '🧠 অটো সিগন্যাল উইন-রেট: নতুন BUY সিগন্যাল এলেই অটো হিসাব জমবে।';
+          const pa = d.agent.priceAlerts || [];
+          document.getElementById('alert-count').textContent = pa.length + ' টি';
+          document.getElementById('price-alerts-list').innerHTML = pa.length === 0
+            ? 'কোনো প্রাইস অ্যালার্ট সেট নেই। (Telegram-এ <code>/alert BTC 95000</code> লিখেও সেট করতে পারবেন)'
+            : pa.map((a) => '<div class="row" style="padding:4px 0;border-bottom:1px solid #1e293b;">' +
+                '<span><b>' + a.symbol.replace('USDT', '') + '</b> ' + (a.direction === 'below' ? '≤' : '≥') + ' ' + fmtPrice(a.targetPrice) + '</span>' +
+                '<button type="button" class="btn btn-dark" style="width:auto;padding:4px 8px;font-size:11px;" data-del-alert="' + a.id + '">মুছুন</button>' +
+              '</div>').join('');
+        }
+
         const tt = d.tradeTracker || { winsToday: 0, lossesToday: 0, consecutiveLosses: 0 };
         document.getElementById('tracker-stats').textContent =
           'জয়: ' + tt.winsToday + ' | লস: ' + tt.lossesToday + ' (টানা লস: ' + tt.consecutiveLosses + ')';
@@ -2631,7 +3324,9 @@ function renderDashboardHtml() {
             const isBuy = s.action.includes('BUY');
             return (
               '<div class="coin-row" data-detail-sym="' + s.symbol + '">' +
-                '<div><span class="badge ' + (isBuy ? 'b-green' : 'b-red') + '">' + s.action + '</span> <b>' + s.symbol.replace('USDT', '') + '</b> @ ' + fmtPrice(s.price) +
+                '<div><span class="badge ' + (s.action === 'AI_VETOED' ? 'b-amber' : isBuy ? 'b-green' : 'b-red') + '">' + s.action + '</span> ' +
+                (s.status && s.status !== 'INFO' && s.status !== 'OPEN' ? '<span class="badge b-slate">' + s.status + '</span> ' : '') +
+                '<b>' + s.symbol.replace('USDT', '') + '</b> @ ' + fmtPrice(s.price) +
                   '<div class="sub">TP1: ' + fmtPrice(s.tp1) + ' | SL: ' + fmtPrice(s.sl) + '</div>' +
                 '</div>' +
                 '<div class="sub" style="text-align:right;">' + new Date(s.time).toLocaleTimeString('bn-BD') + '</div>' +
@@ -2645,6 +3340,64 @@ function renderDashboardHtml() {
       } catch (err) {
         showToast('ত্রুটি: ' + err.message);
       }
+    }
+
+    async function toggleAgentFlag(field) {
+      const secret = secretInput.value.trim();
+      if (!secret) { showToast('আগে ADMIN_SECRET লিখুন।'); return; }
+      const payload = field === 'autoAiGate'
+        ? { autoAiGate: !agentState.autoAiGate }
+        : { agentPaused: !agentState.paused };
+      try {
+        const res = await fetch('/agent-toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify(payload)
+        });
+        const d = await res.json();
+        showToast(d.ok ? d.message : ('ব্যর্থ: ' + (d.error || 'ত্রুটি')));
+        if (d.ok) loadStatus(false);
+      } catch (err) {
+        showToast('ত্রুটি: ' + err.message);
+      }
+    }
+
+    async function addPriceAlertUI() {
+      const secret = secretInput.value.trim();
+      if (!secret) { showToast('আগে ADMIN_SECRET লিখুন।'); return; }
+      const sym = document.getElementById('alert-sym').value.trim();
+      const targetPrice = parseFloat(document.getElementById('alert-price').value);
+      if (!sym || !targetPrice) { showToast('কয়েন ও টার্গেট দাম দিন।'); return; }
+      try {
+        const res = await fetch('/price-alerts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify({ symbol: sym, targetPrice })
+        });
+        const d = await res.json();
+        showToast(d.ok ? d.message : ('ব্যর্থ: ' + (d.error || 'ত্রুটি')));
+        if (d.ok) {
+          document.getElementById('alert-sym').value = '';
+          document.getElementById('alert-price').value = '';
+          loadStatus(false);
+        }
+      } catch (err) {
+        showToast('ত্রুটি: ' + err.message);
+      }
+    }
+
+    async function deletePriceAlertUI(id) {
+      const secret = secretInput.value.trim();
+      if (!secret) { showToast('আগে ADMIN_SECRET লিখুন।'); return; }
+      try {
+        const res = await fetch('/price-alerts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify({ action: 'delete', id })
+        });
+        const d = await res.json();
+        if (d.ok) { showToast(d.message); loadStatus(false); }
+      } catch {}
     }
 
     async function runAction(endpoint) {
@@ -2702,6 +3455,11 @@ function renderDashboardHtml() {
       const addItem = e.target.closest('[data-add-sym]');
       if (addItem) {
         addCoin(addItem.getAttribute('data-add-sym'));
+        return;
+      }
+      const delAlertBtn = e.target.closest('[data-del-alert]');
+      if (delAlertBtn) {
+        deletePriceAlertUI(delAlertBtn.getAttribute('data-del-alert'));
         return;
       }
       const detailEl = e.target.closest('[data-detail-sym]');

@@ -32,26 +32,50 @@ const DEFAULT_SYMBOLS = [
 ];
 
 const BSTOCK_MAP = {
-  SOXSBUSDT: { ticker: 'SOXS', name: 'Semicon Bear 3X ETF' },
-  SOXLBUSDT: { ticker: 'SOXL', name: 'Semicon Bull 3X ETF' },
-  NVDABUSDT: { ticker: 'NVDA', name: 'NVIDIA' },
-  TSLABUSDT: { ticker: 'TSLA', name: 'Tesla' },
-  COINBUSDT: { ticker: 'COIN', name: 'Coinbase' },
-  AMDBUSDT:  { ticker: 'AMD',  name: 'AMD' },
-  MSTRBUSDT: { ticker: 'MSTR', name: 'Strategy (MSTR)' },
-  QQQBUSDT:  { ticker: 'QQQ',  name: 'Invesco QQQ ETF' },
-  TQQQBUSDT: { ticker: 'TQQQ', name: 'UltraPro QQQ 3X' },
-  SPYBUSDT:  { ticker: 'SPY',  name: 'S&P 500 ETF' },
-  MSFTBUSDT: { ticker: 'MSFT', name: 'Microsoft' },
-  METABUSDT: { ticker: 'META', name: 'Meta' },
-  PLTRBUSDT: { ticker: 'PLTR', name: 'Palantir' },
-  INTCBUSDT: { ticker: 'INTC', name: 'Intel' },
-  CRCLBUSDT: { ticker: 'CRCL', name: 'Circle' },
-  MUBUSDT:   { ticker: 'MU',   name: 'Micron' },
-  SNDKBUSDT: { ticker: 'SNDK', name: 'Sandisk' },
-  AAPLBUSDT: { ticker: 'AAPL', name: 'Apple' },
-  GOOGLBUSDT:{ ticker: 'GOOGL',name: 'Alphabet' },
-  AMZNBUSDT: { ticker: 'AMZN', name: 'Amazon' }
+  // Tech & AI
+  NVDABUSDT:  { ticker: 'NVDA',  name: 'NVIDIA',              cat: 'tech' },
+  TSLABUSDT:  { ticker: 'TSLA',  name: 'Tesla',               cat: 'tech' },
+  AMDBUSDT:   { ticker: 'AMD',   name: 'AMD',                 cat: 'tech' },
+  TSMBUSDT:   { ticker: 'TSM',   name: 'TSMC',                cat: 'tech' },
+  AVGOBUSDT:  { ticker: 'AVGO',  name: 'Broadcom',            cat: 'tech' },
+  ARMBUSDT:   { ticker: 'ARM',   name: 'ARM Holdings',        cat: 'tech' },
+  MSFTBUSDT:  { ticker: 'MSFT',  name: 'Microsoft',           cat: 'tech' },
+  METABUSDT:  { ticker: 'META',  name: 'Meta',                cat: 'tech' },
+  AAPLBUSDT:  { ticker: 'AAPL',  name: 'Apple',               cat: 'tech' },
+  GOOGLBUSDT: { ticker: 'GOOGL', name: 'Alphabet',            cat: 'tech' },
+  AMZNBUSDT:  { ticker: 'AMZN',  name: 'Amazon',              cat: 'tech' },
+  PLTRBUSDT:  { ticker: 'PLTR',  name: 'Palantir',            cat: 'tech' },
+  INTCBUSDT:  { ticker: 'INTC',  name: 'Intel',               cat: 'tech' },
+  MUBUSDT:    { ticker: 'MU',    name: 'Micron',              cat: 'tech' },
+  MRVLBUSDT:  { ticker: 'MRVL',  name: 'Marvell Tech',        cat: 'tech' },
+  IBMBUSDT:   { ticker: 'IBM',   name: 'IBM',                 cat: 'tech' },
+  MDBBUSDT:   { ticker: 'MDB',   name: 'MongoDB',             cat: 'tech' },
+  LITEBUSDT:  { ticker: 'LITE',  name: 'Lumentum',            cat: 'tech' },
+  SNDKBUSDT:  { ticker: 'SNDK',  name: 'Sandisk',             cat: 'tech' },
+  PENGBUSDT:  { ticker: 'PENG',  name: 'Penguin Solutions',   cat: 'tech' },
+  // ETFs & Leveraged 3X
+  SOXSBUSDT:  { ticker: 'SOXS',  name: 'Semicon Bear 3X ETF', cat: 'etf' },
+  SOXLBUSDT:  { ticker: 'SOXL',  name: 'Semicon Bull 3X ETF', cat: 'etf' },
+  QQQBUSDT:   { ticker: 'QQQ',   name: 'Invesco QQQ ETF',     cat: 'etf' },
+  TQQQBUSDT:  { ticker: 'TQQQ',  name: 'UltraPro QQQ 3X',     cat: 'etf' },
+  SPYBUSDT:   { ticker: 'SPY',   name: 'S&P 500 ETF',         cat: 'etf' },
+  SOXXBUSDT:  { ticker: 'SOXX',  name: 'Semiconductor ETF',   cat: 'etf' },
+  IGVBUSDT:   { ticker: 'IGV',   name: 'Software ETF',        cat: 'etf' },
+  EWYBUSDT:   { ticker: 'EWY',   name: 'South Korea ETF',     cat: 'etf' },
+  UVXYBUSDT:  { ticker: 'UVXY',  name: 'VIX 1.5X ETF',        cat: 'etf' },
+  // Crypto-Linked & Global
+  COINBUSDT:  { ticker: 'COIN',  name: 'Coinbase',            cat: 'global' },
+  MSTRBUSDT:  { ticker: 'MSTR',  name: 'Strategy (MSTR)',     cat: 'global' },
+  CRCLBUSDT:  { ticker: 'CRCL',  name: 'Circle',              cat: 'global' },
+  HOODBUSDT:  { ticker: 'HOOD',  name: 'Robinhood',           cat: 'global' },
+  RKLBBUSDT:  { ticker: 'RKLB',  name: 'Rocket Lab',          cat: 'global' },
+  SPCXBUSDT:  { ticker: 'SPCX',  name: 'SpaceX ETF',          cat: 'global' },
+  COSTBUSDT:  { ticker: 'COST',  name: 'Costco',              cat: 'global' },
+  BABABUSDT:  { ticker: 'BABA',  name: 'Alibaba',             cat: 'global' },
+  BYDBUSDT:   { ticker: 'BYDDY', name: 'BYD',                 cat: 'global' },
+  XIAOMIBUSDT:{ ticker: 'XIACY', name: 'Xiaomi',              cat: 'global' },
+  NOKBUSDT:   { ticker: 'NOK',   name: 'Nokia',               cat: 'global' },
+  USARBUSDT:  { ticker: 'USAR',  name: 'USA Rare Earth',      cat: 'global' }
 };
 
 function isBStockSymbol(sym) {
@@ -155,10 +179,37 @@ export default {
         return jsonResponse({ ok: true, symbol, ...aiResult });
       }
 
+      if (path === '/performance') {
+        const state = await loadState(env);
+        return jsonResponse({
+          ok: true,
+          scoreboard: buildPublicScoreboard(state),
+          recentSignals: (state.recentSignals || []).slice(0, 20),
+          lastRunAt: state.lastRunAt || null
+        });
+      }
+
       if (path === '/status') {
         const state = await loadState(env);
         const cfg = getConfig(env, state);
-        const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
+        const adminAuth = Boolean(env.ADMIN_SECRET) ? isAuthorized(url, env, request) : true;
+        const forceLive = adminAuth && url.searchParams.get('live') === '1';
+
+        let btcGuard, markets, cacheAgeSec = null, servedFromCache = false;
+        const cached = !forceLive ? await loadMarketCache(env) : null;
+        if (cached && Array.isArray(cached.markets) && (Date.now() - (cached.updatedAt || 0)) < 6 * 60 * 1000) {
+          btcGuard = cached.btcGuard;
+          markets = cached.markets;
+          cacheAgeSec = Math.max(0, Math.round((Date.now() - cached.updatedAt) / 1000));
+          servedFromCache = true;
+        } else {
+          const live = await scanAllMarketsWithBtcGuard(cfg, state);
+          btcGuard = live.btcGuard;
+          markets = live.markets;
+          await saveMarketCache(env, btcGuard, markets);
+          cacheAgeSec = 0;
+        }
+
         const aiProviders = [
           env.GEMINI_API_KEY ? 'Gemini' : null,
           env.GROQ_API_KEY ? 'Groq' : null,
@@ -174,16 +225,29 @@ export default {
           env.QWEN_API_KEY ? 'Qwen' : null
         ].filter(Boolean);
 
+        const pubCfg = {
+          brandName: state.publicConfig?.brandName || env.BRAND_NAME || 'CryptoPulse AI',
+          binanceRefCode: state.publicConfig?.binanceRefCode || env.BINANCE_REF_CODE || '',
+          publicTgLink: state.publicConfig?.publicTgLink || env.PUBLIC_TG_LINK || '',
+          proContactLink: state.publicConfig?.proContactLink || env.PRO_CONTACT_LINK || '',
+          proPriceBdt: state.publicConfig?.proPriceBdt || env.PRO_PRICE_BDT || '499'
+        };
+
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse AI Agent v11.4 (Personal Pro)',
-          mode: 'AUTONOMOUS AI AGENT + 2-WAY TELEGRAM + SELF-LEARNING',
+          bot: 'CryptoPulse Public Pro v13',
+          mode: 'PUBLIC SCREENER + VERIFIED SCOREBOARD + FREEMIUM',
+          isAdmin: adminAuth,
+          servedFromCache,
+          cacheAgeSec,
           interval: cfg.interval,
           symbols: cfg.symbols,
           validIntervals: VALID_INTERVALS,
           kvConnected: Boolean(env.BOT_STATE),
           telegramConnected: Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID),
           aiProviders,
+          publicConfig: pubCfg,
+          publicScoreboard: buildPublicScoreboard(state),
           config: {
             tp1Pct: cfg.tp1Pct,
             tp2Pct: cfg.tp2Pct,
@@ -191,18 +255,19 @@ export default {
             rsiBuy: cfg.rsiBuy,
             rsiSell: cfg.rsiSell,
             cooldownMin: cfg.cooldownMin,
-            capitalUsdt: cfg.capitalUsdt,
-            tradePct: cfg.tradePct
+            capitalUsdt: adminAuth ? cfg.capitalUsdt : 100,
+            tradePct: adminAuth ? cfg.tradePct : 15
           },
           btcGuard,
           usMarket: getUsMarketStatus(),
+          bstockCatalog: Object.entries(BSTOCK_MAP).map(([symbol, m]) => ({ symbol, ticker: m.ticker, name: m.name, cat: m.cat })),
           markets,
-          myPositions: state.myPositions || {},
-          tradeTracker: {
+          myPositions: adminAuth ? (state.myPositions || {}) : {},
+          tradeTracker: adminAuth ? {
             winsToday: state.winsToday || 0,
             lossesToday: state.lossesToday || 0,
             consecutiveLosses: state.consecutiveLosses || 0
-          },
+          } : { winsToday: 0, lossesToday: 0, consecutiveLosses: 0 },
           recentSignals: state.recentSignals || [],
           signalsToday: state.signalsToday || 0,
           lastRunAt: state.lastRunAt || null,
@@ -210,19 +275,19 @@ export default {
           agent: {
             paused: Boolean(state.agentPaused),
             autoAiGate: state.autoAiGate !== false,
-            webhookConfigured: Boolean(state.webhookUrl),
+            webhookConfigured: adminAuth ? Boolean(state.webhookUrl) : false,
             lastBriefingSlot: state.lastBriefingSlot || null,
             signalStats: state.signalStats || {},
-            priceAlerts: state.priceAlerts || []
+            priceAlerts: adminAuth ? (state.priceAlerts || []) : []
           },
-          riskGate: {
+          riskGate: adminAuth ? {
             newBuysPaused: (state.consecutiveLosses || 0) >= cfg.maxConsecLoss || Boolean(state.agentPaused) || (state.weeklyPnlUsdt || 0) <= -(cfg.capitalUsdt * 0.05),
             weeklyDrawdownLocked: (state.weeklyPnlUsdt || 0) <= -(cfg.capitalUsdt * 0.05),
             weeklyPnlUsdt: state.weeklyPnlUsdt || 0,
             weeklyMaxLossUsdt: Number((cfg.capitalUsdt * 0.05).toFixed(2)),
             openPositions: Object.keys(state.myPositions || {}).length,
             maxOpenPositions: cfg.maxOpen
-          }
+          } : { newBuysPaused: Boolean(state.agentPaused), weeklyDrawdownLocked: false, weeklyPnlUsdt: 0, openPositions: 0, maxOpenPositions: cfg.maxOpen }
         });
       }
 
@@ -263,6 +328,16 @@ export default {
           if (Number.isFinite(pct) && pct >= 5 && pct <= 50) state.tradePct = pct;
         }
 
+        if (body.publicConfig && typeof body.publicConfig === 'object') {
+          state.publicConfig = {
+            ...(state.publicConfig || {}),
+            brandName: String(body.publicConfig.brandName || 'CryptoPulse AI').slice(0, 40),
+            binanceRefCode: String(body.publicConfig.binanceRefCode || '').trim().slice(0, 32),
+            publicTgLink: String(body.publicConfig.publicTgLink || '').trim().slice(0, 200),
+            proContactLink: String(body.publicConfig.proContactLink || '').trim().slice(0, 200),
+            proPriceBdt: String(body.publicConfig.proPriceBdt || '499').trim().slice(0, 12)
+          };
+        }
         await saveState(env, state);
         return jsonResponse({
           ok: true,
@@ -544,6 +619,52 @@ function utcWeekKey() {
 
 // ---------------- KV STATE ----------------
 const STATE_KEY = 'cryptopulse_signal_state_v4';
+const CACHE_KEY = 'cryptopulse_market_cache_v1';
+
+async function loadMarketCache(env) {
+  if (!env.BOT_STATE) return null;
+  try {
+    const raw = await env.BOT_STATE.get(CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+async function saveMarketCache(env, btcGuard, markets) {
+  if (!env.BOT_STATE) return;
+  try {
+    await env.BOT_STATE.put(CACHE_KEY, JSON.stringify({ updatedAt: Date.now(), btcGuard, markets }));
+  } catch {}
+}
+
+function buildPublicScoreboard(state) {
+  const stats = state.signalStats || {};
+  const bySymbol = Object.entries(stats)
+    .filter(([, v]) => (v.total || 0) > 0)
+    .map(([symbol, v]) => {
+      const wins = (v.tp1 || 0) + (v.tp2 || 0);
+      return {
+        symbol,
+        tp1: v.tp1 || 0,
+        tp2: v.tp2 || 0,
+        sl: v.sl || 0,
+        total: v.total || 0,
+        winRatePct: Math.round((wins / v.total) * 100)
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+  const total = bySymbol.reduce((s, x) => s + x.total, 0);
+  const wins = bySymbol.reduce((s, x) => s + x.tp1 + x.tp2, 0);
+  const losses = bySymbol.reduce((s, x) => s + x.sl, 0);
+  const vetoedCount = (state.recentSignals || []).filter((s) => s.action === 'AI_VETOED').length;
+  return {
+    totalVerified: total,
+    wins,
+    losses,
+    winRatePct: total > 0 ? Math.round((wins / total) * 100) : null,
+    vetoedCount,
+    bySymbol
+  };
+}
 
 async function loadState(env) {
   const defaults = {
@@ -569,7 +690,14 @@ async function loadState(env) {
     lastBriefingSlot: null,
     signalStats: {},
     priceAlerts: [],
-    pendingSignals: {}
+    pendingSignals: {},
+    publicConfig: {
+      brandName: 'CryptoPulse AI',
+      binanceRefCode: '',
+      publicTgLink: '',
+      proContactLink: '',
+      proPriceBdt: '499'
+    }
   };
   if (!env.BOT_STATE) return defaults;
   try {
@@ -1208,21 +1336,29 @@ async function fetchFullOhlcvWithFallback(symbol, interval, limit = 100) {
     }
   } catch {}
 
-  // 3) Binance final fallback
-  const res = await fetch(
-    `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
-    { headers: FETCH_HEADERS }
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const raw = await res.json();
-  if (!Array.isArray(raw) || raw.length < 10) throw new Error('Insufficient candles');
-  return {
-    source: 'Binance',
-    candles: raw.map((k) => ({
-      t: Number(k[0]), o: parseFloat(k[1]), h: parseFloat(k[2]),
-      l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5])
-    }))
-  };
+  // 3) Binance final fallback (+ dynamic <TICKER>B Yahoo fallback for brand-new bStocks)
+  try {
+    const res = await fetch(
+      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+      { headers: FETCH_HEADERS }
+    );
+    if (res.ok) {
+      const raw = await res.json();
+      if (Array.isArray(raw) && raw.length >= 10) {
+        return {
+          source: 'Binance',
+          candles: raw.map((k) => ({
+            t: Number(k[0]), o: parseFloat(k[1]), h: parseFloat(k[2]),
+            l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5])
+          }))
+        };
+      }
+    }
+  } catch {}
+  if (/^[A-Z]{2,6}B$/.test(baseAsset) && !['BNB', 'SHIB', 'ARB', 'BGB'].includes(baseAsset)) {
+    return await fetchYahooStockCandles(baseAsset.slice(0, -1), interval, limit);
+  }
+  throw new Error('Market data unavailable');
 }
 
 // ---------------- COIN FULL DETAIL ----------------
@@ -1508,6 +1644,7 @@ async function runSignalScan(env) {
   state.lastRunAt = new Date().toISOString();
 
   const { btcGuard, markets } = await scanAllMarketsWithBtcGuard(cfg, state);
+  await saveMarketCache(env, btcGuard, markets);
   const marketMap = Object.fromEntries(markets.map((m) => [m.symbol, m]));
   const nowMs = Date.now();
   const cooldownMs = cfg.cooldownMin * 60 * 1000;
@@ -2440,6 +2577,7 @@ async function fetchMarketSnapshot(cfg, symbol) {
       bullishDiv,
       bearishDiv
     },
+    spark: closes.slice(-16).map((v) => Number(v.toPrecision(6))),
     recentCandles: rawCandles.slice(-4).map((c) => ({ t: c.t, h: c.h, l: c.l })),
     signal: { action, buyScore, sellScore, reason, levels, volBlocked, candleBlocked, resBlocked, pumpBlocked }
   };
@@ -2635,7 +2773,7 @@ function renderDashboardHtml() {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CryptoPulse AI Agent v11.4</title>
+  <title>CryptoPulse AI — Free Crypto &amp; bStocks Screener</title>
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -2762,6 +2900,27 @@ function renderDashboardHtml() {
       display: none; z-index: 99; max-width: 92vw; text-align: center;
       box-shadow: 0 10px 25px rgba(0,0,0,0.45);
     }
+    .scr-wrap { overflow-x:auto; border:1px solid #1e293b; border-radius:10px; }
+    .scr-table { width:100%; border-collapse:collapse; font-size:12px; min-width:540px; }
+    .scr-table th { text-align:left; padding:7px 6px; color:#94a3b8; font-weight:600; background:#0b1220; border-bottom:1px solid #1e293b; white-space:nowrap; }
+    .scr-table td { padding:7px 6px; border-bottom:1px solid #1e293b; vertical-align:middle; white-space:nowrap; }
+    .scr-table tr:hover { background:#162032; }
+    .pin-btn { background:none; border:none; cursor:pointer; font-size:14px; padding:0 4px; color:#64748b; }
+    .pin-btn.pinned { color:#fbbf24; }
+    .hm-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+    .hm-tile { border-radius:10px; padding:8px 6px; text-align:center; cursor:pointer; border:1px solid rgba(255,255,255,0.08); }
+    .hm-up { background:rgba(22,163,74,0.22); border-color:rgba(34,197,94,0.35); }
+    .hm-dn { background:rgba(220,38,38,0.22); border-color:rgba(239,68,68,0.35); }
+    .hm-flat { background:rgba(51,65,85,0.35); }
+    .pill-row { display:flex; gap:5px; overflow-x:auto; padding-bottom:4px; margin-bottom:8px; }
+    .pill-btn { background:#0b1220; color:#cbd5e1; border:1px solid #334155; border-radius:999px; padding:4px 10px; font-size:11px; white-space:nowrap; cursor:pointer; }
+    .pill-btn.active { background:#0284c7; color:#fff; border-color:#38bdf8; font-weight:700; }
+    .admin-only { display:none; }
+    body.is-admin .admin-only { display:block; }
+    .score-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:8px; }
+    .score-box { background:#0b1220; border:1px solid #1e293b; border-radius:10px; padding:8px 4px; text-align:center; }
+    .score-num { font-size:15px; font-weight:800; color:#fff; }
+    .pro-card { border:1px solid #0284c7; background:linear-gradient(135deg,#0f172a,#0c243b); }
   </style>
 </head>
 <body>
@@ -2834,8 +2993,8 @@ function renderDashboardHtml() {
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
       <div>
-        <div class="title">CryptoPulse AI Agent v11.4</div>
-        <div class="sub">Crypto + Binance bStocks + প্রো সিগন্যাল + ২-মুখী AI এজেন্ট</div>
+        <div id="brand-logo-trigger" class="title" style="cursor:pointer;user-select:none;" onclick="handleLogoTap()">CryptoPulse AI</div>
+        <div class="sub">ফ্রি Crypto &amp; ৪১+ bStocks স্ক্রিনার + ভেরিফায়েড স্কোরবোর্ড</div>
       </div>
       <div class="row" style="gap:6px;">
         <button type="button" id="bdt-toggle-btn" class="badge b-sky" style="cursor:pointer;border:none;" onclick="toggleBdtView()">৳ BDT: চালু</button>
@@ -2851,6 +3010,21 @@ function renderDashboardHtml() {
     </div>
   </div>
 
+  <!-- v13 Public Verified Performance Scoreboard -->
+  <div class="card">
+    <div class="row wrap" style="margin-bottom:8px;">
+      <strong style="font-size:14px;">🏆 পাবলিক ভেরিফায়েড স্কোরবোর্ড (অটো-লগ)</strong>
+      <span id="cache-badge" class="badge b-slate">লাইভ ক্যাশ</span>
+    </div>
+    <div class="score-grid">
+      <div class="score-box"><div id="ps-winrate" class="score-num green">--</div><div class="sub">উইন-রেট</div></div>
+      <div class="score-box"><div id="ps-wins" class="score-num green">0</div><div class="sub">TP জয়</div></div>
+      <div class="score-box"><div id="ps-losses" class="score-num red">0</div><div class="sub">SL লস</div></div>
+      <div class="score-box"><div id="ps-vetoed" class="score-num" style="color:#fbbf24;">0</div><div class="sub">AI ব্লক</div></div>
+    </div>
+    <div id="ps-by-coin" class="sub">নতুন BUY সিগন্যাল এলে প্রতিটি TP/SL ফলাফল এখানে অটোমেটিক স্বচ্ছভাবে রেকর্ড হবে।</div>
+  </div>
+
   <!-- v11.4 1-Glance Personal Action Hero Card -->
   <div id="hero-action-card" class="card" style="border-color:#1e3a5f;background:linear-gradient(135deg,#0f172a,#132238);">
     <div class="row" style="margin-bottom:4px;">
@@ -2860,8 +3034,8 @@ function renderDashboardHtml() {
     <div id="hero-action-body" class="sub" style="color:#e2e8f0;font-size:13px;">মার্কেট বিশ্লেষণ হচ্ছে...</div>
   </div>
 
-  <!-- v11 AI Agent Control & Memory Card -->
-  <div class="card">
+  <!-- v11 AI Agent Control & Memory Card (Admin Only) -->
+  <div class="card admin-only">
     <div class="row wrap" style="margin-bottom:8px;">
       <strong style="font-size:14px;">🤖 AI এজেন্ট কন্ট্রোল ও মেমরি</strong>
       <span id="agent-status-badge" class="badge b-green">এজেন্ট: সক্রিয়</span>
@@ -2879,8 +3053,8 @@ function renderDashboardHtml() {
     <strong>🛡 BTC মার্কেট ফিল্টার:</strong> <span id="btc-guard-text">যাচাই হচ্ছে...</span>
   </div>
 
-  <!-- My Tracked Positions -->
-  <div class="card">
+  <!-- My Tracked Positions (Admin Only) -->
+  <div class="card admin-only">
     <div class="row" style="margin-bottom:8px;">
       <strong style="font-size:14px;">আমার কেনা কয়েন (লাইভ লাভ/লস)</strong>
       <span id="tracker-stats" class="sub">জয়: 0 | লস: 0</span>
@@ -2900,17 +3074,65 @@ function renderDashboardHtml() {
     <div id="active-signals" class="sub">মার্কেট স্ক্যান হচ্ছে...</div>
   </div>
 
-  <!-- Watchlist Coins Real-Market Scanner -->
+  <!-- v12 Unified Pro Market Screener (Table + Heatmap + Filters + Sort + Pin + CSV) -->
   <div class="card">
-    <div class="row" style="margin-bottom:6px;">
-      <strong style="font-size:14px;">সব কয়েনের লাইভ দাম (ট্যাপ করে চার্ট দেখুন)</strong>
-      <span id="meta-info" class="sub">15m চার্ট</span>
+    <div class="row wrap" style="margin-bottom:8px;gap:6px;">
+      <div>
+        <strong style="font-size:14px;">📊 প্রো মার্কেট স্ক্রিনার (ক্রিপ্টো + bStocks)</strong>
+        <div id="meta-info" class="sub">15m চার্ট</div>
+      </div>
+      <div class="row" style="gap:5px;">
+        <button type="button" id="view-table-btn" class="pill-btn active" onclick="setScreenerView('table')">📋 টেবিল</button>
+        <button type="button" id="view-heat-btn" class="pill-btn" onclick="setScreenerView('heatmap')">🟩 হিটম্যাপ</button>
+        <button type="button" class="pill-btn" onclick="exportSignalsCsv()">⬇ CSV</button>
+      </div>
     </div>
+
+    <div class="grid-2" style="margin-bottom:8px;">
+      <input id="screener-search" type="text" placeholder="ফিল্টার করুন (SOL, SOXSB, USARB...)" style="margin-bottom:0;" oninput="renderScreener()" />
+      <select id="screener-sort" onchange="renderScreener()" style="width:100%;background:#0b1220;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:9px;font-size:12px;">
+        <option value="score">সাজান: সিগন্যাল স্কোর</option>
+        <option value="rsi_asc">সাজান: RSI (কম আগে)</option>
+        <option value="chg_desc">সাজান: ২৪ঘণ্টা % (বেশি আগে)</option>
+        <option value="adx_desc">সাজান: ADX (ট্রেন্ড)</option>
+        <option value="price_desc">সাজান: দাম (বেশি আগে)</option>
+      </select>
+    </div>
+
+    <div class="pill-row">
+      <button type="button" class="pill-btn active" id="sf-all" onclick="setScreenerFilter('all')">সব</button>
+      <button type="button" class="pill-btn" id="sf-crypto" onclick="setScreenerFilter('crypto')">🪙 ক্রিপ্টো</button>
+      <button type="button" class="pill-btn" id="sf-bstock" onclick="setScreenerFilter('bstock')">🇺🇸 bStocks</button>
+      <button type="button" class="pill-btn" id="sf-pinned" onclick="setScreenerFilter('pinned')">⭐ পিন্ড</button>
+      <button type="button" class="pill-btn" id="sf-buy" onclick="setScreenerFilter('buy')">🟢 শুধু BUY</button>
+      <button type="button" class="pill-btn" id="sf-oversold" onclick="setScreenerFilter('oversold')">🔥 RSI&lt;35</button>
+      <button type="button" class="pill-btn" id="sf-trending" onclick="setScreenerFilter('trending')">⚡ ADX≥25</button>
+    </div>
+
     <div id="scanner-list" class="sub">লোড হচ্ছে...</div>
   </div>
 
-  <!-- Settings -->
-  <div class="card">
+  <!-- Dedicated Binance bStocks Section -->
+  <div class="card" style="border-color:#1e3a5f;">
+    <div class="row wrap" style="margin-bottom:6px;">
+      <strong style="font-size:14px;color:#38bdf8;">🇺🇸 Binance bStocks ডিরেক্টরি (৪১+ স্টক/ETF ও USARB)</strong>
+      <span id="bstock-count-badge" class="badge b-sky">ওয়াচলিস্ট: 0</span>
+    </div>
+    <div id="bstock-watchlist-list" class="sub" style="margin-bottom:10px;">ওয়াচলিস্টে কোনো bStock নেই — নিচ থেকে যেকোনোটি ট্যাপ করে চার্ট দেখুন বা যোগ করুন।</div>
+    <div class="row" style="gap:6px;margin-bottom:8px;">
+      <input id="bstock-search" type="text" placeholder="bStock খুঁজুন (SOXSB, NVDA, TSLA, TSM, BABA...)" style="margin-bottom:0;" oninput="renderBStockDirectory()" />
+    </div>
+    <div class="row" style="gap:6px;margin-bottom:8px;">
+      <button type="button" class="tf-btn active" id="bcat-all" onclick="setBStockCat('all')">সব (৪১)</button>
+      <button type="button" class="tf-btn" id="bcat-tech" onclick="setBStockCat('tech')">টেক/AI</button>
+      <button type="button" class="tf-btn" id="bcat-etf" onclick="setBStockCat('etf')">ETF 3X</button>
+      <button type="button" class="tf-btn" id="bcat-global" onclick="setBStockCat('global')">গ্লোবাল</button>
+    </div>
+    <div id="bstock-directory" style="max-height:240px;overflow-y:auto;border:1px solid #1e293b;border-radius:10px;padding:6px;"></div>
+  </div>
+
+  <!-- Settings (Admin Only) -->
+  <div class="card admin-only">
     <div class="row" style="margin-bottom:8px;">
       <strong style="font-size:14px;">ব্যালেন্স, কয়েন ও টাইমফ্রেম সেটিংস</strong>
       <span id="selected-count" class="sub">0/15 কয়েন</span>
@@ -2945,6 +3167,16 @@ function renderDashboardHtml() {
     </div>
     <div id="binance-search-results" class="search-list"></div>
 
+    <div style="border-top:1px solid #1e293b;margin:10px 0 8px;padding-top:8px;">
+      <div class="sub" style="color:#38bdf8;font-weight:700;margin-bottom:6px;">💼 পাবলিক বিজনেস ও রেফারেল সেটিংস</div>
+      <div class="grid-2">
+        <input id="pub-ref-input" type="text" placeholder="Binance Referral ID (ঐচ্ছিক)" oninput="dirtySettings=true" />
+        <input id="pub-price-input" type="text" placeholder="Pro মাসিক ফি (৳499)" value="499" oninput="dirtySettings=true" />
+      </div>
+      <input id="pub-tg-input" type="text" placeholder="ফ্রি Telegram চ্যানেল লিংক (https://t.me/...)" oninput="dirtySettings=true" />
+      <input id="pub-pro-input" type="text" placeholder="Pro সাবস্ক্রিপশন যোগাযোগ লিংক (Telegram/WhatsApp)" oninput="dirtySettings=true" />
+    </div>
+
     <input id="secret-input" type="password" placeholder="আপনার ADMIN_SECRET লিখুন" style="margin-top:10px;" />
 
     <button type="button" class="btn btn-primary" style="margin-bottom:8px;" onclick="saveSettings()">সব সেটিংস সেভ করুন</button>
@@ -2958,8 +3190,8 @@ function renderDashboardHtml() {
     </div>
   </div>
 
-  <!-- Custom Price Alerts -->
-  <div class="card">
+  <!-- Custom Price Alerts (Admin Only) -->
+  <div class="card admin-only">
     <div class="row" style="margin-bottom:8px;">
       <strong style="font-size:14px;">🔔 কাস্টম প্রাইস অ্যালার্ট</strong>
       <span id="alert-count" class="sub">0 টি</span>
@@ -2981,6 +3213,28 @@ function renderDashboardHtml() {
     <div id="history-list" class="sub">এখনো কোনো সিগন্যাল জেনারেট হয়নি।</div>
   </div>
 
+  <!-- v13 Public Freemium & Pro Subscription Card -->
+  <div class="card pro-card">
+    <div class="row wrap" style="margin-bottom:6px;">
+      <strong style="font-size:14px;color:#38bdf8;">🚀 ফ্রি ব্যবহার করুন — অথবা Pro VIP নিন</strong>
+      <span id="pro-price-badge" class="badge b-green">Pro: ৳499/মাস</span>
+    </div>
+    <div class="sub" style="color:#cbd5e1;margin-bottom:10px;line-height:1.5;">
+      <b>ফ্রি:</b> লাইভ Crypto + ৪১+ bStocks স্ক্রিনার, চার্ট ও ভেরিফায়েড স্কোরবোর্ড।<br/>
+      <b>Pro VIP:</b> ইনস্ট্যান্ট অটো-AI ভেরিফায়েড Telegram সিগন্যাল, রিয়েল-টাইম bStocks অ্যালার্ট ও কাস্টম প্রাইস অ্যালার্ট।
+    </div>
+    <div class="grid-2">
+      <a id="btn-free-tg" class="btn btn-dark" href="#" target="_blank" rel="noopener" style="display:none;">📢 ফ্রি Telegram চ্যানেল</a>
+      <a id="btn-pro-join" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="display:none;">⭐ Pro সাবস্ক্রিপশন নিন</a>
+    </div>
+    <div id="pro-setup-hint" class="sub" style="margin-top:6px;">লোগোতে ৫ বার ট্যাপ করে অ্যাডমিন প্যানেলে আপনার Telegram ও Binance রেফারেল লিংক যুক্ত করুন।</div>
+  </div>
+
+  <!-- Educational Disclaimer Footer -->
+  <div class="sub" style="text-align:center;padding:8px 4px 20px;line-height:1.5;font-size:11px;">
+    ⚠️ <b>ডিসক্লেইমার:</b> এটি শুধুমাত্র একটি AI মার্কেট অ্যানালিটিক্স ও এডুকেশনাল টুল — কোনো আর্থিক বা বিনিয়োগ পরামর্শ নয়। ক্রিপ্টো ও স্টক ট্রেডিংয়ে উচ্চ ঝুঁকি রয়েছে; নিজের দায়িত্বে সিদ্ধান্ত নিন।
+  </div>
+
   <script>
     let selectedSymbols = [];
     let selectedInterval = '15m';
@@ -2992,6 +3246,34 @@ function renderDashboardHtml() {
     let agentState = { paused: false, autoAiGate: true, webhookConfigured: false };
     const BDT_RATE = 125.4;
     let showBdt = true;
+    let bstockCatalog = [];
+    let activeBStockCat = 'all';
+    let latestMarkets = [];
+    let latestSignals = [];
+    let screenerFilter = 'all';
+    let screenerView = 'table';
+    let pinnedSyms = [];
+    let publicConfig = { brandName: 'CryptoPulse AI', binanceRefCode: '', publicTgLink: '', proContactLink: '', proPriceBdt: '499' };
+    let logoTapCount = 0, logoTapTimer = null;
+    function handleLogoTap() {
+      logoTapCount++;
+      clearTimeout(logoTapTimer);
+      logoTapTimer = setTimeout(() => { logoTapCount = 0; }, 2000);
+      if (logoTapCount >= 5) {
+        logoTapCount = 0;
+        const cur = secretInput.value.trim();
+        const entered = prompt('Admin Secret লিখুন (লগআউট করতে খালি রাখুন):', cur);
+        if (entered === null) return;
+        secretInput.value = entered.trim();
+        try { localStorage.setItem('cp_admin_secret', secretInput.value); } catch {}
+        loadStatus(true);
+      }
+    }
+    function binanceTradeUrl(sym) {
+      const base = 'https://www.binance.com/en/trade/' + sym.replace('USDT', '_USDT') + '?type=spot';
+      return publicConfig.binanceRefCode ? (base + '&ref=' + encodeURIComponent(publicConfig.binanceRefCode)) : base;
+    }
+    try { pinnedSyms = JSON.parse(localStorage.getItem('cp_pinned_syms') || '[]'); } catch { pinnedSyms = []; }
     try { const s = localStorage.getItem('cp_show_bdt'); if (s !== null) showBdt = s === '1'; } catch {}
     function fmtUsdBdt(usd) {
       const v = Number(usd || 0);
@@ -3126,7 +3408,7 @@ function renderDashboardHtml() {
       document.getElementById('dm-title').textContent = sym.replace('USDT', ' / USDT');
       document.getElementById('dm-sub').textContent = selectedInterval + ' ক্যান্ডেলস্টিক চার্ট ও ১ বছরের ডিটেইল লোড হচ্ছে...';
       document.getElementById('dm-price').textContent = '$--';
-      document.getElementById('dm-binance-link').href = 'https://www.binance.com/en/trade/' + sym.replace('USDT', '_USDT') + '?type=spot';
+      document.getElementById('dm-binance-link').href = binanceTradeUrl(sym);
       document.getElementById('dm-ai-btn').onclick = () => runAiCheck(sym);
 
       try {
@@ -3339,6 +3621,182 @@ function renderDashboardHtml() {
       }).join('');
     }
 
+    function setScreenerFilter(f) {
+      screenerFilter = f;
+      ['all', 'crypto', 'bstock', 'pinned', 'buy', 'oversold', 'trending'].forEach((k) => {
+        const el = document.getElementById('sf-' + k);
+        if (el) el.classList.toggle('active', k === f);
+      });
+      renderScreener();
+    }
+
+    function setScreenerView(v) {
+      screenerView = v;
+      document.getElementById('view-table-btn')?.classList.toggle('active', v === 'table');
+      document.getElementById('view-heat-btn')?.classList.toggle('active', v === 'heatmap');
+      renderScreener();
+    }
+
+    function togglePin(sym) {
+      if (pinnedSyms.includes(sym)) pinnedSyms = pinnedSyms.filter((s) => s !== sym);
+      else pinnedSyms.push(sym);
+      try { localStorage.setItem('cp_pinned_syms', JSON.stringify(pinnedSyms)); } catch {}
+      renderScreener();
+    }
+
+    function makeSparkSvg(arr) {
+      if (!Array.isArray(arr) || arr.length < 2) return '<span class="sub">--</span>';
+      const min = Math.min(...arr), max = Math.max(...arr);
+      const span = max - min || 1;
+      const w = 54, h = 20;
+      const pts = arr.map((v, i) => ((i / (arr.length - 1)) * w).toFixed(1) + ',' + (h - 2 - ((v - min) / span) * (h - 4)).toFixed(1)).join(' ');
+      const col = arr[arr.length - 1] >= arr[0] ? '#22c55e' : '#ef4444';
+      return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '"><polyline fill="none" stroke="' + col + '" stroke-width="1.8" points="' + pts + '" /></svg>';
+    }
+
+    function renderScreener() {
+      const container = document.getElementById('scanner-list');
+      if (!container) return;
+      const q = (document.getElementById('screener-search')?.value || '').trim().toUpperCase();
+      const sortBy = document.getElementById('screener-sort')?.value || 'score';
+
+      let list = [...latestMarkets].filter((m) => {
+        if (screenerFilter === 'crypto' && m.isBStock) return false;
+        if (screenerFilter === 'bstock' && !m.isBStock) return false;
+        if (screenerFilter === 'pinned' && !pinnedSyms.includes(m.symbol)) return false;
+        if (screenerFilter === 'buy' && !(m.signal?.action || '').includes('BUY')) return false;
+        if (screenerFilter === 'oversold' && !(m.indicators?.rsi != null && m.indicators.rsi < 35)) return false;
+        if (screenerFilter === 'trending' && !(m.indicators?.adx != null && m.indicators.adx >= 25)) return false;
+        if (q) {
+          const hay = (m.symbol + ' ' + (m.bStockName || '')).toUpperCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      list.sort((a, b) => {
+        const pa = pinnedSyms.includes(a.symbol) ? 1 : 0;
+        const pb = pinnedSyms.includes(b.symbol) ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        if (sortBy === 'rsi_asc') return (a.indicators?.rsi ?? 999) - (b.indicators?.rsi ?? 999);
+        if (sortBy === 'chg_desc') return (b.change24hPct ?? -999) - (a.change24hPct ?? -999);
+        if (sortBy === 'adx_desc') return (b.indicators?.adx ?? -1) - (a.indicators?.adx ?? -1);
+        if (sortBy === 'price_desc') return (b.price ?? 0) - (a.price ?? 0);
+        return ((b.signal?.buyScore || 0) - (a.signal?.buyScore || 0));
+      });
+
+      if (list.length === 0) {
+        container.innerHTML = '<div class="sub" style="padding:10px;text-align:center;">এই ফিল্টারে কোনো কয়েন/bStock মেলেনি।</div>';
+        return;
+      }
+
+      if (screenerView === 'heatmap') {
+        container.innerHTML = '<div class="hm-grid">' + list.map((m) => {
+          const chg = Number(m.change24hPct ?? m.change3Pct ?? 0);
+          const isBuy = (m.signal?.action || '').includes('BUY');
+          const cls = chg > 0.2 ? 'hm-up' : chg < -0.2 ? 'hm-dn' : 'hm-flat';
+          return (
+            '<div class="hm-tile ' + cls + '" style="' + (isBuy ? 'box-shadow:0 0 0 1.5px #22c55e;' : '') + '" data-detail-sym="' + m.symbol + '">' +
+              '<div style="font-weight:700;color:#fff;font-size:12px;">' + (pinnedSyms.includes(m.symbol) ? '⭐' : '') + m.symbol.replace('USDT', '') + (m.isBStock ? ' 🇺🇸' : '') + '</div>' +
+              '<div style="font-size:11px;color:#e2e8f0;margin:2px 0;">' + fmtPrice(m.price) + '</div>' +
+              '<div class="' + (chg >= 0 ? 'green' : 'red') + '" style="font-size:11px;font-weight:700;">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</div>' +
+              '<div class="sub" style="font-size:10px;">RSI ' + (m.indicators?.rsi ?? '--') + '</div>' +
+            '</div>'
+          );
+        }).join('') + '</div>';
+        return;
+      }
+
+      container.innerHTML =
+        '<div class="scr-wrap"><table class="scr-table">' +
+          '<thead><tr><th>⭐</th><th>কয়েন / টাইপ</th><th>ট্রেন্ড</th><th>দাম</th><th>২৪ঘণ্টা</th><th>RSI</th><th>ADX</th><th>সিগন্যাল</th><th>চার্ট</th></tr></thead>' +
+          '<tbody>' +
+            list.map((m) => {
+              const isPin = pinnedSyms.includes(m.symbol);
+              const blocked = m.advice?.blockedByBtc;
+              const sigCls = blocked ? 'b-amber' : m.signal.action.includes('BUY') ? 'b-green' : m.signal.action.includes('SELL') ? 'b-red' : 'b-slate';
+              const sigLabel = blocked ? '⚠ ব্লক' : m.signal.action;
+              const chg = Number(m.change24hPct ?? m.change3Pct ?? 0);
+              const rsiVal = m.indicators?.rsi;
+              const rsiCls = rsiVal != null ? (rsiVal <= 35 ? 'green' : rsiVal >= 68 ? 'red' : '') : '';
+              return (
+                '<tr>' +
+                  '<td><button type="button" class="pin-btn ' + (isPin ? 'pinned' : '') + '" data-pin-sym="' + m.symbol + '">' + (isPin ? '★' : '☆') + '</button></td>' +
+                  '<td style="cursor:pointer;" data-detail-sym="' + m.symbol + '"><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> ' +
+                    (m.isBStock ? '<span class="badge b-sky" style="font-size:9px;padding:1px 4px;">🇺🇸</span>' : '') +
+                    (m.bStockName ? '<div class="sub" style="font-size:10px;">' + m.bStockName + '</div>' : '') +
+                  '</td>' +
+                  '<td>' + makeSparkSvg(m.spark) + '</td>' +
+                  '<td style="font-weight:700;color:#fff;font-variant-numeric:tabular-nums;">' + fmtPrice(m.price) +
+                    (showBdt && m.price ? '<div class="sub" style="font-size:10px;">৳' + (m.price * BDT_RATE < 10 ? (m.price * BDT_RATE).toFixed(3) : Math.round(m.price * BDT_RATE).toLocaleString('en-US')) + '</div>' : '') +
+                  '</td>' +
+                  '<td class="' + (chg >= 0 ? 'green' : 'red') + '" style="font-weight:600;">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</td>' +
+                  '<td class="' + rsiCls + '" style="font-weight:700;">' + (rsiVal ?? '--') + '</td>' +
+                  '<td>' + (m.indicators?.adx ?? '--') + '<div class="sub" style="font-size:9px;">' + (m.indicators?.regime || '') + '</div></td>' +
+                  '<td><span class="badge ' + sigCls + '">' + sigLabel + '</span></td>' +
+                  '<td><button type="button" class="btn btn-dark" style="width:auto;padding:4px 8px;font-size:11px;" data-detail-sym="' + m.symbol + '">📊</button></td>' +
+                '</tr>'
+              );
+            }).join('') +
+          '</tbody>' +
+        '</table></div>';
+    }
+
+    function exportSignalsCsv() {
+      const rows = [['Time', 'Symbol', 'Action', 'Price', 'TP1', 'TP2', 'SL', 'RSI', 'Status']];
+      for (const s of latestSignals || []) {
+        rows.push([s.time || '', s.symbol || '', s.action || '', s.price ?? '', s.tp1 ?? '', s.tp2 ?? '', s.sl ?? '', s.rsi ?? '', s.status || '']);
+      }
+      const csv = rows.map((r) => r.map((v) => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join(String.fromCharCode(10));
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'cryptopulse_signals.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast('CSV ফাইল ডাউনলোড হয়েছে!');
+    }
+
+    function setBStockCat(cat) {
+      activeBStockCat = cat;
+      ['all', 'tech', 'etf', 'global'].forEach((c) => {
+        const el = document.getElementById('bcat-' + c);
+        if (el) el.classList.toggle('active', c === cat);
+      });
+      renderBStockDirectory();
+    }
+
+    function renderBStockDirectory() {
+      const box = document.getElementById('bstock-directory');
+      if (!box) return;
+      const q = (document.getElementById('bstock-search')?.value || '').trim().toUpperCase();
+      const filtered = (bstockCatalog || []).filter((b) => {
+        if (activeBStockCat !== 'all' && b.cat !== activeBStockCat) return false;
+        if (!q) return true;
+        return b.symbol.includes(q) || b.ticker.includes(q) || b.name.toUpperCase().includes(q);
+      });
+      if (filtered.length === 0) {
+        box.innerHTML = '<div class="sub" style="padding:8px;">কোনো bStock মেলেনি।</div>';
+        return;
+      }
+      box.innerHTML = filtered.map((b) => {
+        const inList = selectedSymbols.includes(b.symbol);
+        return (
+          '<div class="row" style="padding:6px 4px;border-bottom:1px solid #1e293b;gap:6px;">' +
+            '<div style="flex:1;cursor:pointer;" data-detail-sym="' + b.symbol + '">' +
+              '<strong style="color:#fff;font-size:13px;">' + b.symbol.replace('USDT', '') + '</strong> ' +
+              '<span class="sub">(' + b.name + ')</span>' +
+            '</div>' +
+            '<button type="button" class="btn btn-dark" style="width:auto;padding:4px 8px;font-size:11px;" data-detail-sym="' + b.symbol + '">চার্ট 📊</button>' +
+            (inList
+              ? '<button type="button" class="btn btn-dark" style="width:auto;padding:4px 8px;font-size:11px;color:#22c55e;" disabled>✓ যুক্ত</button>'
+              : '<button type="button" class="btn btn-blue" style="width:auto;padding:4px 8px;font-size:11px;" data-add-sym="' + b.symbol + '">+ যোগ</button>') +
+          '</div>'
+        );
+      }).join('');
+    }
+
     function addPopularBStocks() {
       const picks = ['SOXSBUSDT', 'NVDABUSDT', 'TSLABUSDT', 'COINBUSDT', 'AMDBUSDT', 'QQQBUSDT'];
       let added = 0;
@@ -3378,8 +3836,14 @@ function renderDashboardHtml() {
           body: JSON.stringify({
             symbols: selectedSymbols,
             interval: selectedInterval,
-            capitalUsdt: document.getElementById('capital-input').value,
-            tradePct: document.getElementById('trade-pct-input').value
+            capitalUsdt: parseFloat(document.getElementById('capital-input').value || '100'),
+            tradePct: parseFloat(document.getElementById('trade-pct-input').value || '15'),
+            publicConfig: {
+              binanceRefCode: document.getElementById('pub-ref-input').value.trim(),
+              proPriceBdt: document.getElementById('pub-price-input').value.trim() || '499',
+              publicTgLink: document.getElementById('pub-tg-input').value.trim(),
+              proContactLink: document.getElementById('pub-pro-input').value.trim()
+            }
           })
         });
         const d = await res.json();
@@ -3468,15 +3932,47 @@ function renderDashboardHtml() {
 
     async function loadStatus(manual = false) {
       try {
-        const res = await fetch('/status');
+        const sec = secretInput.value.trim();
+        const stUrl = manual && sec ? '/status?live=1' : '/status';
+        const res = await fetch(stUrl, sec ? { headers: { 'x-admin-secret': sec } } : {});
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || 'Error');
+
+        document.body.classList.toggle('is-admin', Boolean(d.isAdmin));
+        if (d.publicConfig) {
+          publicConfig = d.publicConfig;
+          document.getElementById('brand-logo-trigger').textContent = d.publicConfig.brandName || 'CryptoPulse AI';
+          document.getElementById('pro-price-badge').textContent = 'Pro: ৳' + (d.publicConfig.proPriceBdt || '499') + '/মাস';
+          const fBtn = document.getElementById('btn-free-tg');
+          const pBtn = document.getElementById('btn-pro-join');
+          if (d.publicConfig.publicTgLink) { fBtn.href = d.publicConfig.publicTgLink; fBtn.style.display = 'inline-block'; } else { fBtn.style.display = 'none'; }
+          if (d.publicConfig.proContactLink) { pBtn.href = d.publicConfig.proContactLink; pBtn.style.display = 'inline-block'; } else { pBtn.style.display = 'none'; }
+          document.getElementById('pro-setup-hint').style.display = (d.publicConfig.publicTgLink || d.publicConfig.proContactLink) ? 'none' : 'block';
+        }
+        if (d.publicScoreboard) {
+          const ps = d.publicScoreboard;
+          document.getElementById('ps-winrate').textContent = ps.winRatePct != null ? (ps.winRatePct + '%') : '--';
+          document.getElementById('ps-wins').textContent = ps.wins || 0;
+          document.getElementById('ps-losses').textContent = ps.losses || 0;
+          document.getElementById('ps-vetoed').textContent = ps.vetoedCount || 0;
+          document.getElementById('ps-by-coin').innerHTML = (ps.bySymbol && ps.bySymbol.length > 0)
+            ? ps.bySymbol.slice(0, 6).map((x) => '<span class="badge b-slate" style="margin:2px;">' + x.symbol.replace('USDT', '') + ': <b>' + x.winRatePct + '%</b> (' + (x.tp1 + x.tp2) + '/' + x.total + ')</span>').join(' ')
+            : 'নতুন BUY সিগন্যাল এলে প্রতিটি TP/SL ফলাফল এখানে অটোমেটিক স্বচ্ছভাবে রেকর্ড হবে।';
+        }
+        const cbEl = document.getElementById('cache-badge');
+        if (cbEl) cbEl.textContent = d.servedFromCache ? ('ক্যাশ: ' + (d.cacheAgeSec || 0) + 's আগে') : 'লাইভ ডেটা';
 
         if (!dirtySettings) {
           selectedSymbols = [...(d.symbols || [])];
           selectedInterval = d.interval || '15m';
           document.getElementById('capital-input').value = d.config.capitalUsdt || 100;
           document.getElementById('trade-pct-input').value = d.config.tradePct || 15;
+          if (d.publicConfig) {
+            document.getElementById('pub-ref-input').value = d.publicConfig.binanceRefCode || '';
+            document.getElementById('pub-price-input').value = d.publicConfig.proPriceBdt || '499';
+            document.getElementById('pub-tg-input').value = d.publicConfig.publicTgLink || '';
+            document.getElementById('pub-pro-input').value = d.publicConfig.proContactLink || '';
+          }
           renderSettingsUI();
         }
 
@@ -3634,7 +4130,7 @@ function renderDashboardHtml() {
                 '</div>' +
                 '<div class="grid-3" style="margin-top:8px;">' +
                   '<button type="button" class="btn btn-dark" data-detail-sym="' + m.symbol + '">চার্ট ও AI 📊</button>' +
-                  '<a class="btn btn-dark" href="https://www.binance.com/en/trade/' + m.symbol.replace('USDT', '_USDT') + '?type=spot" target="_blank" rel="noopener">Binance ↗</a>' +
+                  '<a class="btn btn-dark" href="' + binanceTradeUrl(m.symbol) + '" target="_blank" rel="noopener">Binance ↗</a>' +
                   (isBuy && !blocked && lv
                     ? (alreadyTracked
                         ? '<button type="button" class="btn btn-dark" disabled>✓ ট্র্যাক হচ্ছে</button>'
@@ -3646,13 +4142,15 @@ function renderDashboardHtml() {
           }).join('');
         }
 
-        document.getElementById('scanner-list').innerHTML = (d.markets || []).filter((m) => d.symbols.includes(m.symbol)).map((m) => {
+        function renderMarketRow(m) {
           const blocked = m.advice?.blockedByBtc;
           const sigCls = blocked ? 'b-amber' : m.signal.action.includes('BUY') ? 'b-green' : m.signal.action.includes('SELL') ? 'b-red' : 'b-slate';
           const sigLabel = blocked ? '⚠ ঝুঁকিপূর্ণ' : m.signal.action;
           return (
             '<div class="coin-row" data-detail-sym="' + m.symbol + '">' +
-              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> ' + (m.isBStock ? '<span class="badge b-sky" style="font-size:9px;padding:1px 5px;">🇺🇸 bStock</span> ' : '') + '<span class="sub">/USDT • চার্ট 📊</span>' +
+              '<div><strong style="color:#fff;">' + m.symbol.replace('USDT', '') + '</strong> ' +
+                (m.bStockName ? '<span class="sub">(' + m.bStockName + ')</span> ' : '<span class="sub">/USDT</span> ') +
+                '<span class="sub">• চার্ট 📊</span>' +
                 '<div class="sub">RSI ' + (m.indicators.rsi ?? '--') + ' • EMA ' + (m.indicators.emaTrend || '--') + ' • ATR ' + (m.indicators.atrPct ?? '--') + '%</div>' +
                 '<div class="sub">ADX ' + (m.indicators.adx ?? '--') + (m.htf ? ' • ' + m.htf.tf + ' ' + (m.htf.trend === 'UP' ? 'আপ ✅' : m.htf.trend === 'WEAK' ? 'দুর্বল ⚠️' : 'ডাউন ❌') : '') + '</div>' +
                 ((m.signal.htfBlocked || m.signal.volBlocked || m.signal.candleBlocked || m.signal.resBlocked || m.signal.pumpBlocked) ? '<div class="sub" style="color:#fbbf24;">⛔ ' + String(m.signal.reason).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</div>' : '') +
@@ -3663,7 +4161,23 @@ function renderDashboardHtml() {
               '</div>' +
             '</div>'
           );
-        }).join('');
+        }
+
+        const watchMarkets = (d.markets || []).filter((m) => d.symbols.includes(m.symbol));
+        latestMarkets = watchMarkets;
+        latestSignals = d.recentSignals || [];
+        const bstockMarkets = watchMarkets.filter((m) => m.isBStock);
+        renderScreener();
+
+        document.getElementById('bstock-count-badge').textContent = 'ওয়াচলিস্ট: ' + bstockMarkets.length + ' টি';
+        document.getElementById('bstock-watchlist-list').innerHTML = bstockMarkets.length > 0
+          ? bstockMarkets.map(renderMarketRow).join('')
+          : 'ওয়াচলিস্টে এখনো কোনো bStock যোগ করা হয়নি। নিচের তালিকা থেকে যেকোনো bStock-এ <b>চার্ট</b> দেখুন বা <b>+ যোগ</b> করুন।';
+
+        if (Array.isArray(d.bstockCatalog)) {
+          bstockCatalog = d.bstockCatalog;
+          renderBStockDirectory();
+        }
 
         const histEl = document.getElementById('history-list');
         if (!d.recentSignals || d.recentSignals.length === 0) {
@@ -3804,6 +4318,11 @@ function renderDashboardHtml() {
       const addItem = e.target.closest('[data-add-sym]');
       if (addItem) {
         addCoin(addItem.getAttribute('data-add-sym'));
+        return;
+      }
+      const pinBtn = e.target.closest('[data-pin-sym]');
+      if (pinBtn) {
+        togglePin(pinBtn.getAttribute('data-pin-sym'));
         return;
       }
       const delAlertBtn = e.target.closest('[data-del-alert]');

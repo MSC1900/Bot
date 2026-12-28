@@ -230,12 +230,13 @@ export default {
           binanceRefCode: state.publicConfig?.binanceRefCode || env.BINANCE_REF_CODE || '',
           publicTgLink: state.publicConfig?.publicTgLink || env.PUBLIC_TG_LINK || '',
           proContactLink: state.publicConfig?.proContactLink || env.PRO_CONTACT_LINK || '',
-          proPriceBdt: state.publicConfig?.proPriceBdt || env.PRO_PRICE_BDT || '499'
+          proPriceBdt: state.publicConfig?.proPriceBdt || env.PRO_PRICE_BDT || '499',
+          publicChannelId: adminAuth ? (state.publicConfig?.publicChannelId || env.PUBLIC_CHANNEL_ID || '') : ''
         };
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse Public Pro v13',
+          bot: 'CryptoPulse Public Pro v14 (Growth Edition)',
           mode: 'PUBLIC SCREENER + VERIFIED SCOREBOARD + FREEMIUM',
           isAdmin: adminAuth,
           servedFromCache,
@@ -335,7 +336,8 @@ export default {
             binanceRefCode: String(body.publicConfig.binanceRefCode || '').trim().slice(0, 200),
             publicTgLink: String(body.publicConfig.publicTgLink || '').trim().slice(0, 200),
             proContactLink: String(body.publicConfig.proContactLink || '').trim().slice(0, 200),
-            proPriceBdt: String(body.publicConfig.proPriceBdt || '499').trim().slice(0, 12)
+            proPriceBdt: String(body.publicConfig.proPriceBdt || '499').trim().slice(0, 12),
+            publicChannelId: String(body.publicConfig.publicChannelId || '').trim().slice(0, 64)
           };
         }
         await saveState(env, state);
@@ -696,7 +698,8 @@ async function loadState(env) {
       binanceRefCode: '',
       publicTgLink: '',
       proContactLink: '',
-      proPriceBdt: '499'
+      proPriceBdt: '499',
+      publicChannelId: ''
     }
   };
   if (!env.BOT_STATE) return defaults;
@@ -1650,8 +1653,23 @@ async function runSignalScan(env) {
   const cooldownMs = cfg.cooldownMin * 60 * 1000;
   const alertsSent = [];
 
-  // 1) Auto-verify past BUY signals (Self-Learning Win-Rate Memory)
-  autoVerifyRecentSignals(state, marketMap, cfg.interval, nowMs);
+  // 1) Auto-verify past BUY signals (Self-Learning Win-Rate Memory) + Public Channel Win Proof
+  const newWins = autoVerifyRecentSignals(state, marketMap, cfg.interval, nowMs);
+  const pubChan = state.publicConfig?.publicChannelId || env.PUBLIC_CHANNEL_ID || '';
+  if (pubChan && newWins.length > 0) {
+    for (const w of newWins.slice(0, 2)) {
+      const gainPct = w.price > 0 ? (((w.hitPrice - w.price) / w.price) * 100).toFixed(2) : '';
+      await sendTelegram(
+        env,
+        `🏆 <b>ভেরিফায়েড টার্গেট হিট! (${w.status})</b>\n` +
+          `কয়েন: <b>${w.symbol.replace('USDT', '/USDT')}</b> (+${gainPct}%)\n` +
+          `এন্ট্রি: $${formatSmartPrice(w.price)} → টার্গেট: <b>$${formatSmartPrice(w.hitPrice)}</b>\n` +
+          `📊 লাইভ স্ক্রিনার ও স্কোরবোর্ড দেখুন: CryptoPulse AI`,
+        null,
+        pubChan
+      );
+    }
+  }
 
   // 2) Check custom price alerts
   await checkCustomPriceAlerts(env, state, marketMap, alertsSent);
@@ -1961,6 +1979,7 @@ async function fetchFundingRate(symbol) {
 function autoVerifyRecentSignals(state, marketMap, interval, nowMs) {
   const ivMs = intervalToMs(interval);
   const stats = state.signalStats || {};
+  const newlyWon = [];
   for (const sig of state.recentSignals || []) {
     if (sig.status !== 'OPEN' || !sig.action?.includes('BUY')) continue;
     const m = marketMap[sig.symbol];
@@ -1979,12 +1998,14 @@ function autoVerifyRecentSignals(state, marketMap, interval, nowMs) {
       sig.status = 'TP2_WIN';
       stats[sig.symbol].tp2 += 1;
       stats[sig.symbol].total += 1;
+      newlyWon.push({ symbol: sig.symbol, status: 'TP2', price: sig.price, hitPrice: sig.tp2 });
     } else if (!sig.tp1Hit && hi >= sig.tp1) {
       sig.tp1Hit = true;
       if (ageHours >= 6) {
         sig.status = 'TP1_WIN';
         stats[sig.symbol].tp1 += 1;
         stats[sig.symbol].total += 1;
+        newlyWon.push({ symbol: sig.symbol, status: 'TP1', price: sig.price, hitPrice: sig.tp1 });
       }
     } else if (!sig.tp1Hit && lo <= sig.sl) {
       sig.status = 'SL_LOSS';
@@ -2001,6 +2022,7 @@ function autoVerifyRecentSignals(state, marketMap, interval, nowMs) {
     }
   }
   state.signalStats = stats;
+  return newlyWon;
 }
 
 async function addCustomPriceAlert(env, state, sym, targetPrice) {
@@ -2090,6 +2112,10 @@ async function maybeSendDailyBriefing(env, state, cfg, btcGuard, markets, cached
   if (!slot || state.lastBriefingSlot === slot) return;
   const text = await buildBriefingText(state, cfg, btcGuard, markets, cachedFearGreed);
   const sent = await sendTelegram(env, text);
+  const pubChan = state.publicConfig?.publicChannelId || env.PUBLIC_CHANNEL_ID || '';
+  if (pubChan) {
+    await sendTelegram(env, text.replace(/ওপেন পজিশন: <b>\d+ টি<\/b> \| /, ''), null, pubChan);
+  }
   if (sent.ok) {
     state.lastBriefingSlot = slot;
   }
@@ -2777,6 +2803,11 @@ function renderDashboardHtml() {
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="description" content="Free live Crypto &amp; 41+ Binance bStocks AI Market Screener, Verified Signal Scoreboard, and Risk Calculator." />
+  <meta property="og:title" content="CryptoPulse AI — Free Crypto &amp; bStocks Screener" />
+  <meta property="og:description" content="Live Crypto + 41+ Binance bStocks Screener, Heatmap, Verified Signal Scoreboard &amp; Risk Calculator." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -2981,11 +3012,12 @@ function renderDashboardHtml() {
 
       <div id="dm-ai-box" class="advice-box" style="display:none;margin-bottom:8px;"></div>
 
-      <div class="grid-3">
+      <div class="grid-3" style="margin-bottom:6px;">
         <button type="button" id="dm-ai-btn" class="btn btn-blue">AI যাচাই 🤖</button>
         <a id="dm-binance-link" class="btn btn-primary" href="#" target="_blank" rel="noopener">Binance ↗</a>
         <button type="button" id="dm-copy-btn" class="btn btn-dark">দাম কপি</button>
       </div>
+      <button type="button" class="btn btn-dark" onclick="downloadShareCardFromModal()">📸 রেজাল্ট শেয়ার কার্ড ডাউনলোড</button>
     </div>
   </div>
 
@@ -2997,6 +3029,7 @@ function renderDashboardHtml() {
         <div class="sub">ফ্রি Crypto &amp; ৪১+ bStocks স্ক্রিনার + ভেরিফায়েড স্কোরবোর্ড</div>
       </div>
       <div class="row" style="gap:6px;">
+        <button type="button" id="lang-toggle-btn" class="badge b-slate" style="cursor:pointer;border:none;" onclick="toggleLang()">BN</button>
         <button type="button" id="bdt-toggle-btn" class="badge b-sky" style="cursor:pointer;border:none;" onclick="toggleBdtView()">৳ BDT: চালু</button>
         <span id="auto-refresh-badge" class="badge b-green">অটো-রিফ্রেশ: 15s</span>
       </div>
@@ -3175,6 +3208,7 @@ function renderDashboardHtml() {
       </div>
       <input id="pub-tg-input" type="text" placeholder="ফ্রি Telegram চ্যানেল লিংক (https://t.me/...)" oninput="dirtySettings=true" />
       <input id="pub-pro-input" type="text" placeholder="Pro সাবস্ক্রিপশন যোগাযোগ লিংক (Telegram/WhatsApp)" oninput="dirtySettings=true" />
+      <input id="pub-chan-input" type="text" placeholder="পাবলিক Telegram Channel ID (যেমন @mychannel বা -100...)" oninput="dirtySettings=true" />
     </div>
 
     <input id="secret-input" type="password" placeholder="আপনার ADMIN_SECRET লিখুন" style="margin-top:10px;" />
@@ -3203,6 +3237,39 @@ function renderDashboardHtml() {
       <button type="button" class="btn btn-primary" onclick="addPriceAlertUI()">সেট করুন</button>
     </div>
     <div id="price-alerts-list" class="sub">কোনো প্রাইস অ্যালার্ট সেট নেই।</div>
+  </div>
+
+  <!-- v14 Free Public Risk & Profit Calculator -->
+  <div class="card">
+    <div class="row wrap" style="margin-bottom:8px;">
+      <strong id="t-calc-title" style="font-size:14px;">🧮 ফ্রি রিস্ক ও প্রফিট ক্যালকুলেটর</strong>
+      <span class="badge b-sky">0.2% ফি সহ</span>
+    </div>
+    <div class="grid-2" style="margin-bottom:6px;">
+      <div>
+        <div class="sub">ব্যালেন্স ($)</div>
+        <input id="calc-cap" type="number" value="100" step="10" oninput="calcRiskUI()" />
+      </div>
+      <div>
+        <div class="sub">ঝুঁকি % (১-২% সেরা)</div>
+        <input id="calc-risk" type="number" value="1" step="0.5" oninput="calcRiskUI()" />
+      </div>
+    </div>
+    <div class="grid-3" style="margin-bottom:8px;">
+      <div>
+        <div class="sub">এন্ট্রি ($)</div>
+        <input id="calc-entry" type="number" step="any" placeholder="100" oninput="calcRiskUI()" />
+      </div>
+      <div>
+        <div class="sub">Stop-Loss ($)</div>
+        <input id="calc-sl" type="number" step="any" placeholder="98" oninput="calcRiskUI()" />
+      </div>
+      <div>
+        <div class="sub">টার্গেট ($)</div>
+        <input id="calc-tp" type="number" step="any" placeholder="104.5" oninput="calcRiskUI()" />
+      </div>
+    </div>
+    <div id="calc-result" class="advice-box">এন্ট্রি, SL ও টার্গেট দাম লিখলেই নিরাপদ পজিশন সাইজ ও নেট প্রফিট দেখাবে।</div>
   </div>
 
   <!-- Recent Signals History -->
@@ -3270,6 +3337,101 @@ function renderDashboardHtml() {
         loadStatus(true);
       }
     }
+    let uiLang = 'bn';
+    try { const l = localStorage.getItem('cp_lang'); if (l === 'en' || l === 'bn') uiLang = l; } catch {}
+    function applyLangUI() {
+      const btn = document.getElementById('lang-toggle-btn');
+      if (btn) btn.textContent = uiLang === 'en' ? '🇬🇧 EN' : '🇧🇩 BN';
+      const setTxt = (id, bn, en) => { const el = document.getElementById(id); if (el) el.textContent = uiLang === 'en' ? en : bn; };
+      setTxt('t-calc-title', '🧮 ফ্রি রিস্ক ও প্রফিট ক্যালকুলেটর', '🧮 Free Risk & Profit Calculator');
+      setTxt('sf-all', 'সব', 'All');
+      setTxt('sf-crypto', '🪙 ক্রিপ্টো', '🪙 Crypto');
+      setTxt('sf-bstock', '🇺🇸 bStocks', '🇺🇸 bStocks');
+      setTxt('sf-pinned', '⭐ পিন্ড', '⭐ Pinned');
+      setTxt('sf-buy', '🟢 শুধু BUY', '🟢 BUY Only');
+      setTxt('view-table-btn', '📋 টেবিল', '📋 Table');
+      setTxt('view-heat-btn', '🟩 হিটম্যাপ', '🟩 Heatmap');
+    }
+    function toggleLang() {
+      uiLang = uiLang === 'bn' ? 'en' : 'bn';
+      try { localStorage.setItem('cp_lang', uiLang); } catch {}
+      applyLangUI();
+      showToast(uiLang === 'en' ? 'Switched to English' : 'বাংলা ভাষা চালু হয়েছে');
+    }
+
+    function calcRiskUI() {
+      const cap = parseFloat(document.getElementById('calc-cap')?.value || '0');
+      const riskPct = parseFloat(document.getElementById('calc-risk')?.value || '1');
+      const entry = parseFloat(document.getElementById('calc-entry')?.value || '0');
+      const sl = parseFloat(document.getElementById('calc-sl')?.value || '0');
+      const tp = parseFloat(document.getElementById('calc-tp')?.value || '0');
+      const out = document.getElementById('calc-result');
+      if (!out) return;
+      if (!(cap > 0 && entry > 0 && sl > 0 && sl !== entry)) {
+        out.textContent = uiLang === 'en'
+          ? 'Enter Entry, Stop-Loss & Target price to calculate safe position size.'
+          : 'এন্ট্রি, SL ও টার্গেট দাম লিখলেই নিরাপদ পজিশন সাইজ ও নেট প্রফিট দেখাবে।';
+        return;
+      }
+      const slDist = Math.abs(entry - sl) / entry;
+      const fee = 0.002; // 0.2% round-trip fee
+      const maxRiskUsdt = cap * (riskPct / 100);
+      const posUsdt = Math.min(cap, maxRiskUsdt / (slDist + fee));
+      const qty = posUsdt / entry;
+      const netLoss = posUsdt * (slDist + fee);
+      let tpLine = '';
+      if (tp > 0) {
+        const tpDist = Math.abs(tp - entry) / entry;
+        const netGain = Math.max(0, posUsdt * (tpDist - fee));
+        const rr = (tpDist / slDist).toFixed(2);
+        tpLine = ' • ' + (uiLang === 'en' ? 'Net Target: ' : 'নেট লাভ: ') + '<b class="green">+' + fmtUsdBdt(netGain) + '</b> (R:R 1:' + rr + ')';
+      }
+      out.innerHTML =
+        (uiLang === 'en' ? 'Safe Order: ' : 'নিরাপদ অর্ডার: ') + '<b>' + fmtUsdBdt(posUsdt) + '</b> (' + qty.toFixed(4) + ' qty)<br/>' +
+        (uiLang === 'en' ? 'Max SL Loss: ' : 'সর্বোচ্চ SL লস: ') + '<b class="red">-' + fmtUsdBdt(netLoss) + '</b>' + tpLine;
+    }
+
+    function downloadTradeShareCard(sym, action, entry, tp, sl) {
+      const c = document.createElement('canvas');
+      c.width = 720; c.height = 400;
+      const ctx = c.getContext('2d');
+      const grad = ctx.createLinearGradient(0, 0, 720, 400);
+      grad.addColorStop(0, '#0b1220'); grad.addColorStop(1, '#112240');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, 720, 400);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.strokeRect(14, 14, 692, 372);
+      ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 26px sans-serif';
+      ctx.fillText((publicConfig.brandName || 'CryptoPulse AI') + '  •  Verified Signal', 40, 66);
+      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 46px sans-serif';
+      ctx.fillText(sym.replace('USDT', '/USDT'), 40, 140);
+      const isBuy = String(action).includes('BUY');
+      ctx.fillStyle = isBuy ? '#22c55e' : '#ef4444';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText(String(action || 'SIGNAL'), 40, 185);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '24px monospace';
+      ctx.fillText('Entry:  ' + fmtPrice(entry), 40, 245);
+      if (tp > 0) {
+        const pct = entry > 0 ? (((tp - entry) / entry) * 100).toFixed(2) : '';
+        ctx.fillStyle = '#4ade80';
+        ctx.fillText('Target: ' + fmtPrice(tp) + (pct ? ' (+' + pct + '%)' : ''), 40, 285);
+      }
+      if (sl > 0) {
+        ctx.fillStyle = '#f87171';
+        ctx.fillText('SL:     ' + fmtPrice(sl), 40, 325);
+      }
+      ctx.fillStyle = '#94a3b8'; ctx.font = '16px sans-serif';
+      ctx.fillText('Analytics & Educational Tool • ' + new Date().toLocaleDateString(), 40, 368);
+      const a = document.createElement('a');
+      a.href = c.toDataURL('image/png');
+      a.download = 'cryptopulse_' + sym.toLowerCase() + '.png';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      showToast('শেয়ার কার্ড PNG ডাউনলোড হয়েছে!');
+    }
+
+    function downloadShareCardFromModal() {
+      const m = (latestMarkets || []).find((x) => x.symbol === activeDetailSymbol);
+      downloadTradeShareCard(activeDetailSymbol, m?.signal?.action || 'LIVE', m?.price || 0, m?.signal?.levels?.tp2 || 0, m?.signal?.levels?.sl || 0);
+    }
+
     function extractRefCode(raw) {
       const s = String(raw || '').trim();
       if (!s) return '';
@@ -3858,7 +4020,8 @@ function renderDashboardHtml() {
               binanceRefCode: document.getElementById('pub-ref-input').value.trim(),
               proPriceBdt: document.getElementById('pub-price-input').value.trim() || '499',
               publicTgLink: document.getElementById('pub-tg-input').value.trim(),
-              proContactLink: document.getElementById('pub-pro-input').value.trim()
+              proContactLink: document.getElementById('pub-pro-input').value.trim(),
+              publicChannelId: document.getElementById('pub-chan-input').value.trim()
             }
           })
         });
@@ -3990,6 +4153,7 @@ function renderDashboardHtml() {
             document.getElementById('pub-price-input').value = d.publicConfig.proPriceBdt || '499';
             document.getElementById('pub-tg-input').value = d.publicConfig.publicTgLink || '';
             document.getElementById('pub-pro-input').value = d.publicConfig.proContactLink || '';
+            document.getElementById('pub-chan-input').value = d.publicConfig.publicChannelId || '';
           }
           renderSettingsUI();
         }
@@ -4210,7 +4374,10 @@ function renderDashboardHtml() {
                 '<b>' + s.symbol.replace('USDT', '') + '</b> @ ' + fmtPrice(s.price) +
                   '<div class="sub">TP1: ' + fmtPrice(s.tp1) + ' | SL: ' + fmtPrice(s.sl) + '</div>' +
                 '</div>' +
-                '<div class="sub" style="text-align:right;">' + new Date(s.time).toLocaleTimeString('bn-BD') + '</div>' +
+                '<div style="text-align:right;">' +
+                  '<div class="sub">' + new Date(s.time).toLocaleTimeString('bn-BD') + '</div>' +
+                  '<button type="button" class="btn btn-dark" style="width:auto;padding:3px 7px;font-size:10px;margin-top:3px;" data-share-sig="' + s.symbol + '|' + s.action + '|' + (s.price || 0) + '|' + (s.tp2 || s.tp1 || 0) + '|' + (s.sl || 0) + '">📸 শেয়ার</button>' +
+                '</div>' +
               '</div>'
             );
           }).join('');
@@ -4338,6 +4505,12 @@ function renderDashboardHtml() {
         addCoin(addItem.getAttribute('data-add-sym'));
         return;
       }
+      const shareBtn = e.target.closest('[data-share-sig]');
+      if (shareBtn) {
+        const parts = shareBtn.getAttribute('data-share-sig').split('|');
+        downloadTradeShareCard(parts[0], parts[1], parseFloat(parts[2]), parseFloat(parts[3]), parseFloat(parts[4]));
+        return;
+      }
       const pinBtn = e.target.closest('[data-pin-sym]');
       if (pinBtn) {
         togglePin(pinBtn.getAttribute('data-pin-sym'));
@@ -4358,6 +4531,7 @@ function renderDashboardHtml() {
       if (e.target.id === 'detail-modal') closeDetailModal();
     });
 
+    applyLangUI();
     loadStatus(false);
     setInterval(() => {
       countdown -= 1;

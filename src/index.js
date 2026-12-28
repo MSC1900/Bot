@@ -1015,25 +1015,7 @@ async function fetchAllUsdtCoins() {
 async function fetchFullOhlcvWithFallback(symbol, interval, limit = 100) {
   const baseAsset = symbol.replace(/USDT$/, '');
 
-  try {
-    const res = await fetch(
-      `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
-      { headers: FETCH_HEADERS }
-    );
-    if (res.ok) {
-      const raw = await res.json();
-      if (Array.isArray(raw) && raw.length >= 10) {
-        return {
-          source: 'Binance',
-          candles: raw.map((k) => ({
-            t: Number(k[0]), o: parseFloat(k[1]), h: parseFloat(k[2]),
-            l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5])
-          }))
-        };
-      }
-    }
-  } catch {}
-
+  // 1) OKX first (Cloudflare IP-তে Binance 403 দেয়, তাই OKX আগে কল করলে সাব-রিকোয়েস্ট অর্ধেক হয় ও স্পিড দ্বিগুণ হয়)
   try {
     const okxBar = interval === '1h' ? '1H' : interval === '4h' ? '4H' : interval === '1d' ? '1D' : interval;
     const okxLimit = Math.min(300, limit);
@@ -1056,18 +1038,39 @@ async function fetchFullOhlcvWithFallback(symbol, interval, limit = 100) {
     }
   } catch {}
 
+  // 2) Gate.io fallback
+  try {
+    const res = await fetch(
+      `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${baseAsset}_USDT&interval=${interval}&limit=${limit}`,
+      { headers: FETCH_HEADERS }
+    );
+    if (res.ok) {
+      const raw = await res.json();
+      if (Array.isArray(raw) && raw.length >= 10) {
+        return {
+          source: 'Gate.io',
+          candles: raw.map((k) => ({
+            t: Number(k[0]) * 1000, o: parseFloat(k[5]), h: parseFloat(k[3]),
+            l: parseFloat(k[4]), c: parseFloat(k[2]), v: parseFloat(k[6] || k[1] || '1')
+          }))
+        };
+      }
+    }
+  } catch {}
+
+  // 3) Binance final fallback
   const res = await fetch(
-    `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${baseAsset}_USDT&interval=${interval}&limit=${limit}`,
+    `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
     { headers: FETCH_HEADERS }
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const raw = await res.json();
   if (!Array.isArray(raw) || raw.length < 10) throw new Error('Insufficient candles');
   return {
-    source: 'Gate.io',
+    source: 'Binance',
     candles: raw.map((k) => ({
-      t: Number(k[0]) * 1000, o: parseFloat(k[5]), h: parseFloat(k[3]),
-      l: parseFloat(k[4]), c: parseFloat(k[2]), v: parseFloat(k[6] || k[1] || '1')
+      t: Number(k[0]), o: parseFloat(k[1]), h: parseFloat(k[2]),
+      l: parseFloat(k[3]), c: parseFloat(k[4]), v: parseFloat(k[5])
     }))
   };
 }

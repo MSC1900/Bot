@@ -332,7 +332,7 @@ export default {
           state.publicConfig = {
             ...(state.publicConfig || {}),
             brandName: String(body.publicConfig.brandName || 'CryptoPulse AI').slice(0, 40),
-            binanceRefCode: String(body.publicConfig.binanceRefCode || '').trim().slice(0, 32),
+            binanceRefCode: String(body.publicConfig.binanceRefCode || '').trim().slice(0, 200),
             publicTgLink: String(body.publicConfig.publicTgLink || '').trim().slice(0, 200),
             proContactLink: String(body.publicConfig.proContactLink || '').trim().slice(0, 200),
             proPriceBdt: String(body.publicConfig.proPriceBdt || '499').trim().slice(0, 12)
@@ -3188,6 +3188,7 @@ function renderDashboardHtml() {
       <button type="button" class="btn btn-dark" onclick="loadStatus(true)">এখনই রিফ্রেশ</button>
       <button type="button" class="btn btn-dark" onclick="trackOutcome('reset')">দৈনিক লস রিসেট</button>
     </div>
+    <button type="button" class="btn btn-dark" style="margin-top:8px;color:#fbbf24;" onclick="adminLogout()">🔒 অ্যাডমিন লগআউট (পাবলিক ভিউ দেখুন)</button>
   </div>
 
   <!-- Custom Price Alerts (Admin Only) -->
@@ -3214,7 +3215,7 @@ function renderDashboardHtml() {
   </div>
 
   <!-- v13 Public Freemium & Pro Subscription Card -->
-  <div class="card pro-card">
+  <div id="pro-vip-card" class="card pro-card">
     <div class="row wrap" style="margin-bottom:6px;">
       <strong style="font-size:14px;color:#38bdf8;">🚀 ফ্রি ব্যবহার করুন — অথবা Pro VIP নিন</strong>
       <span id="pro-price-badge" class="badge b-green">Pro: ৳499/মাস</span>
@@ -3227,7 +3228,7 @@ function renderDashboardHtml() {
       <a id="btn-free-tg" class="btn btn-dark" href="#" target="_blank" rel="noopener" style="display:none;">📢 ফ্রি Telegram চ্যানেল</a>
       <a id="btn-pro-join" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="display:none;">⭐ Pro সাবস্ক্রিপশন নিন</a>
     </div>
-    <div id="pro-setup-hint" class="sub" style="margin-top:6px;">লোগোতে ৫ বার ট্যাপ করে অ্যাডমিন প্যানেলে আপনার Telegram ও Binance রেফারেল লিংক যুক্ত করুন।</div>
+    <div id="pro-setup-hint" class="sub admin-only" style="margin-top:6px;">অ্যাডমিন সেটিংস থেকে আপনার ফ্রি Telegram চ্যানেল ও Pro লিংক যুক্ত করুন।</div>
   </div>
 
   <!-- Educational Disclaimer Footer -->
@@ -3269,9 +3270,24 @@ function renderDashboardHtml() {
         loadStatus(true);
       }
     }
+    function extractRefCode(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      const m = s.match(/[?&](?:ref|referral)=([A-Za-z0-9_-]+)/i);
+      if (m) return m[1];
+      if (s.startsWith('http')) return '';
+      return s;
+    }
     function binanceTradeUrl(sym) {
       const base = 'https://www.binance.com/en/trade/' + sym.replace('USDT', '_USDT') + '?type=spot';
-      return publicConfig.binanceRefCode ? (base + '&ref=' + encodeURIComponent(publicConfig.binanceRefCode)) : base;
+      const code = extractRefCode(publicConfig.binanceRefCode);
+      return code ? (base + '&ref=' + encodeURIComponent(code)) : base;
+    }
+    function adminLogout() {
+      secretInput.value = '';
+      try { localStorage.removeItem('cp_admin_secret'); } catch {}
+      showToast('অ্যাডমিন লগআউট হয়েছে — এখন পাবলিক ভিউ দেখছেন।');
+      loadStatus(false);
     }
     try { pinnedSyms = JSON.parse(localStorage.getItem('cp_pinned_syms') || '[]'); } catch { pinnedSyms = []; }
     try { const s = localStorage.getItem('cp_show_bdt'); if (s !== null) showBdt = s === '1'; } catch {}
@@ -3947,7 +3963,9 @@ function renderDashboardHtml() {
           const pBtn = document.getElementById('btn-pro-join');
           if (d.publicConfig.publicTgLink) { fBtn.href = d.publicConfig.publicTgLink; fBtn.style.display = 'inline-block'; } else { fBtn.style.display = 'none'; }
           if (d.publicConfig.proContactLink) { pBtn.href = d.publicConfig.proContactLink; pBtn.style.display = 'inline-block'; } else { pBtn.style.display = 'none'; }
-          document.getElementById('pro-setup-hint').style.display = (d.publicConfig.publicTgLink || d.publicConfig.proContactLink) ? 'none' : 'block';
+          const hasLinks = Boolean(d.publicConfig.publicTgLink || d.publicConfig.proContactLink);
+          document.getElementById('pro-setup-hint').style.display = hasLinks ? 'none' : '';
+          document.getElementById('pro-vip-card').style.display = (hasLinks || d.isAdmin) ? 'block' : 'none';
         }
         if (d.publicScoreboard) {
           const ps = d.publicScoreboard;

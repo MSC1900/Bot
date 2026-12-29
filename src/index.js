@@ -110,6 +110,7 @@ function getUsMarketStatus() {
 }
 
 const VALID_INTERVALS = ['5m', '15m', '1h', '4h'];
+const VALID_DETAIL_INTERVALS = ['5m', '15m', '1h', '4h', '1d'];
 
 const FETCH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (compatible; CryptoPulseBot/9.0)',
@@ -156,13 +157,22 @@ export default {
         return jsonResponse({ ok: true, source: result.source + '+bStocks', count: merged.length, coins: merged });
       }
 
+      if (path === '/market-pulse') {
+        const pulse = await getMarketPulseCached(env);
+        return jsonResponse({ ok: true, ...pulse });
+      }
+
       if (path === '/coin-detail') {
         const symbol = (url.searchParams.get('symbol') || 'BTCUSDT').trim().toUpperCase();
-        const interval = VALID_INTERVALS.includes(url.searchParams.get('interval'))
+        const interval = VALID_DETAIL_INTERVALS.includes(url.searchParams.get('interval'))
           ? url.searchParams.get('interval')
           : '15m';
-        const detail = await fetchCoinFullDetail(symbol, interval);
-        return jsonResponse({ ok: true, ...detail });
+        const [detail, orderBook, funding] = await Promise.all([
+          fetchCoinFullDetail(symbol, interval),
+          isBStockSymbol(symbol) ? Promise.resolve(null) : fetchOrderBook(symbol),
+          isBStockSymbol(symbol) ? Promise.resolve(null) : fetchFundingRate(symbol)
+        ]);
+        return jsonResponse({ ok: true, ...detail, orderBook, funding });
       }
 
       if (path === '/ai-check' && request.method === 'POST') {
@@ -236,7 +246,7 @@ export default {
 
         return jsonResponse({
           ok: true,
-          bot: 'CryptoPulse Public Pro v14 (Growth Edition)',
+          bot: 'CryptoPulse Terminal v15 (Binance-Style Market Hub)',
           mode: 'PUBLIC SCREENER + VERIFIED SCOREBOARD + FREEMIUM',
           isAdmin: adminAuth,
           servedFromCache,
@@ -622,6 +632,7 @@ function utcWeekKey() {
 // ---------------- KV STATE ----------------
 const STATE_KEY = 'cryptopulse_signal_state_v4';
 const CACHE_KEY = 'cryptopulse_market_cache_v1';
+const PULSE_CACHE_KEY = 'cryptopulse_pulse_cache_v1';
 
 async function loadMarketCache(env) {
   if (!env.BOT_STATE) return null;
@@ -636,6 +647,128 @@ async function saveMarketCache(env, btcGuard, markets) {
   try {
     await env.BOT_STATE.put(CACHE_KEY, JSON.stringify({ updatedAt: Date.now(), btcGuard, markets }));
   } catch {}
+}
+
+async function fetchOrderBook(symbol) {
+  const base = symbol.replace(/USDT$/i, '').toUpperCase();
+  const summarize = (bids, asks, source) => {
+    const bidVol = bids.reduce((s, x) => s + x.p * x.q, 0);
+    const askVol = asks.reduce((s, x) => s + x.p * x.q, 0);
+    const tot = bidVol + askVol || 1;
+    return {
+      source,
+      buyPressurePct: Math.round((bidVol / tot) * 100),
+      sellPressurePct: Math.round((askVol / tot) * 100),
+      bids: bids.slice(0, 5),
+      asks: asks.slice(0, 5)
+    };
+  };
+  try {
+    const res = await fetch(`https://www.okx.com/api/v5/market/books?instId=${base}-USDT&sz=10`, { headers: FETCH_HEADERS });
+    if (res.ok) {
+      const json = await res.json();
+      const row = json?.data?.[0];
+      if (row && Array.isArray(row.bids) && Array.isArray(row.asks)) {
+        return summarize(
+          row.bids.map((b) => ({ p: parseFloat(b[0]), q: parseFloat(b[1]) })),
+          row.asks.map((a) => ({ p: parseFloat(a[0]), q: parseFloat(a[1]) })),
+          'OKX'
+        );
+      }
+    }
+  } catch {}
+  try {
+    const res = await fetch(`https://api.gateio.ws/api/v4/spot/order_book?currency_pair=${base}_USDT&limit=10`, { headers: FETCH_HEADERS });
+    if (res.ok) {
+      const json = await res.json();
+      if (Array.isArray(json?.bids) && Array.isArray(json?.asks)) {
+        return summarize(
+          json.bids.map((b) => ({ p: parseFloat(b[0]), q: parseFloat(b[1]) })),
+          json.asks.map((a) => ({ p: parseFloat(a[0]), q: parseFloat(a[1]) })),
+          'Gate.io'
+        );
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchCryptoNews() {
+  const feeds = [
+    { name: 'Cointelegraph', url: 'https://cointelegraph.com/rss' },
+    { name: 'CoinDesk', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/' }
+  ];
+  for (const feed of feeds) {
+    try {
+      const res = await fetch(feed.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoPulseBot/15.0)' } });
+      if (!res.ok) continue;
+      const xml = await res.text();
+      const items = [];
+      const re = /<item>([\s\S]*?)<\/item>/gi;
+      let m;
+      while ((m = re.exec(xml)) !== null && items.length < 8) {
+        const block = m[1];
+        const tM = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
+        const lM = block.match(/<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/i);
+        const dM = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+        const title = (tM?.[1] || '').replace(/<[^>]+>/g, '').trim();
+        const link = (lM?.[1] || '').trim();
+        if (title && link) {
+          items.push({ title, link, source: feed.name, pubDate: (dM?.[1] || '').trim() });
+        }
+      }
+      if (items.length > 0) return items;
+    } catch {}
+  }
+  return [];
+}
+
+async function getMarketPulseCached(env) {
+  if (env.BOT_STATE) {
+    try {
+      const raw = await env.BOT_STATE.get(PULSE_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Date.now() - (parsed.updatedAt || 0) < 5 * 60 * 1000) {
+          return { ...parsed, cached: true };
+        }
+      }
+    } catch {}
+  }
+
+  const [allRes, fearGreed, news] = await Promise.all([
+    fetchAllUsdtCoins().catch(() => ({ source: 'none', coins: [] })),
+    fetchFearAndGreed().catch(() => null),
+    fetchCryptoNews().catch(() => [])
+  ]);
+
+  const coins = (allRes.coins || []).filter((c) => !STABLE_EXCLUSIONS.has(c.symbol) && c.price > 0);
+  const liquid = coins.filter((c) => (c.quoteVolume || 0) >= 500000);
+  const pool = liquid.length >= 20 ? liquid : coins;
+
+  const greenCount = pool.filter((c) => (c.changePct || 0) > 0).length;
+  const redCount = pool.filter((c) => (c.changePct || 0) < 0).length;
+  const total = pool.length || 1;
+
+  const gainers = [...pool].sort((a, b) => (b.changePct || 0) - (a.changePct || 0)).slice(0, 10);
+  const losers = [...pool].sort((a, b) => (a.changePct || 0) - (b.changePct || 0)).slice(0, 10);
+  const hot = [...pool].sort((a, b) => (b.quoteVolume || 0) - (a.quoteVolume || 0)).slice(0, 10);
+
+  const payload = {
+    updatedAt: Date.now(),
+    source: allRes.source,
+    fearGreed,
+    breadth: { greenCount, redCount, total: pool.length, greenPct: Math.round((greenCount / total) * 100) },
+    gainers,
+    losers,
+    hot,
+    news
+  };
+
+  if (env.BOT_STATE) {
+    try { await env.BOT_STATE.put(PULSE_CACHE_KEY, JSON.stringify(payload)); } catch {}
+  }
+  return { ...payload, cached: false };
 }
 
 function buildPublicScoreboard(state) {
@@ -2973,7 +3106,28 @@ function renderDashboardHtml() {
         <span id="dm-24h-chg" class="badge b-slate">24h: --</span>
       </div>
       <div class="sub" style="margin-bottom:4px;">সবুজ/লাল ক্যান্ডেল • <span style="color:#fbbf24;">EMA 9</span> • <span style="color:#c084fc;">EMA 21</span></div>
+      <div class="row" style="gap:5px;margin-bottom:8px;">
+        <button type="button" class="tf-btn" data-dm-tf="5m">5m</button>
+        <button type="button" class="tf-btn active" data-dm-tf="15m">15m</button>
+        <button type="button" class="tf-btn" data-dm-tf="1h">1h</button>
+        <button type="button" class="tf-btn" data-dm-tf="4h">4h</button>
+        <button type="button" class="tf-btn" data-dm-tf="1d">1D</button>
+      </div>
       <canvas id="candle-canvas" width="520" height="220"></canvas>
+      <div id="dm-ob-box" class="stat-mini" style="margin-bottom:8px;display:none;">
+        <div class="row sub" style="margin-bottom:4px;">
+          <span>📊 অর্ডার বুক ডেপথ (<span id="dm-ob-src">--</span>)</span>
+          <span id="dm-funding-badge" class="badge b-slate">Funding: --</span>
+        </div>
+        <div style="display:flex;height:8px;border-radius:999px;overflow:hidden;background:#334155;margin-bottom:4px;">
+          <div id="dm-ob-buy-bar" style="background:#22c55e;width:50%;"></div>
+          <div id="dm-ob-sell-bar" style="background:#ef4444;width:50%;"></div>
+        </div>
+        <div class="row sub">
+          <span id="dm-ob-buy-txt" class="green">Buy: 50%</span>
+          <span id="dm-ob-sell-txt" class="red">Sell: 50%</span>
+        </div>
+      </div>
 
       <div class="stat-mini" style="margin-bottom:8px;">
         <div class="row sub" style="margin-bottom:4px;">
@@ -3040,6 +3194,8 @@ function renderDashboardHtml() {
       <span id="ai-badge" class="badge b-slate">AI: --</span>
       <span id="cap-badge" class="badge b-sky">ব্যালেন্স: $100</span>
       <span id="us-mkt-badge" class="badge b-slate">US মার্কেট: --</span>
+      <span id="fng-badge" class="badge b-slate">F&amp;G: --</span>
+      <span id="breadth-badge" class="badge b-slate">মার্কেট: --</span>
     </div>
   </div>
 
@@ -3105,6 +3261,19 @@ function renderDashboardHtml() {
       <span id="active-sig-count" class="badge b-slate">0 টি</span>
     </div>
     <div id="active-signals" class="sub">মার্কেট স্ক্যান হচ্ছে...</div>
+  </div>
+
+  <!-- v15 Binance-Style Market Movers (Gainers / Losers / 24h Volume) -->
+  <div class="card">
+    <div class="row wrap" style="margin-bottom:8px;gap:6px;">
+      <strong id="t-movers-title" style="font-size:14px;">🔥 মার্কেট মুভার্স (Binance স্টাইল)</strong>
+      <div class="row" style="gap:5px;">
+        <button type="button" id="mv-gainers" class="pill-btn active" onclick="setMoversTab('gainers')">🚀 Gainers</button>
+        <button type="button" id="mv-losers" class="pill-btn" onclick="setMoversTab('losers')">🔻 Losers</button>
+        <button type="button" id="mv-hot" class="pill-btn" onclick="setMoversTab('hot')">🔥 24h Vol</button>
+      </div>
+    </div>
+    <div id="movers-list" class="sub">মার্কেট মুভার্স লোড হচ্ছে...</div>
   </div>
 
   <!-- v12 Unified Pro Market Screener (Table + Heatmap + Filters + Sort + Pin + CSV) -->
@@ -3239,6 +3408,15 @@ function renderDashboardHtml() {
     <div id="price-alerts-list" class="sub">কোনো প্রাইস অ্যালার্ট সেট নেই।</div>
   </div>
 
+  <!-- v15 Live Crypto Market News Feed -->
+  <div class="card">
+    <div class="row" style="margin-bottom:8px;">
+      <strong id="t-news-title" style="font-size:14px;">📰 লাইভ ক্রিপ্টো ও মার্কেট নিউজ</strong>
+      <span id="news-src-badge" class="badge b-slate">লাইভ RSS</span>
+    </div>
+    <div id="news-list" class="sub">নিউজ লোড হচ্ছে...</div>
+  </div>
+
   <!-- v14 Free Public Risk & Profit Calculator -->
   <div class="card">
     <div class="row wrap" style="margin-bottom:8px;">
@@ -3311,6 +3489,9 @@ function renderDashboardHtml() {
     let countdown = 15;
     let dirtySettings = false;
     let activeDetailSymbol = 'BTCUSDT';
+    let activeDetailTf = '15m';
+    let pulseData = null;
+    let activeMoversTab = 'gainers';
     let agentState = { paused: false, autoAiGate: true, webhookConfigured: false };
     const BDT_RATE = 125.4;
     let showBdt = true;
@@ -3578,23 +3759,45 @@ function renderDashboardHtml() {
       }
     }
 
-    async function openCoinDetail(sym) {
+    async function openCoinDetail(sym, tfOverride) {
       activeDetailSymbol = sym;
+      activeDetailTf = tfOverride || selectedInterval || '15m';
+      document.querySelectorAll('[data-dm-tf]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-dm-tf') === activeDetailTf));
       const modal = document.getElementById('detail-modal');
       modal.style.display = 'flex';
       document.getElementById('dm-ai-box').style.display = 'none';
+      document.getElementById('dm-ob-box').style.display = 'none';
       document.getElementById('dm-title').textContent = sym.replace('USDT', ' / USDT');
-      document.getElementById('dm-sub').textContent = selectedInterval + ' ক্যান্ডেলস্টিক চার্ট ও ১ বছরের ডিটেইল লোড হচ্ছে...';
+      document.getElementById('dm-sub').textContent = activeDetailTf + ' ক্যান্ডেলস্টিক চার্ট ও অর্ডার বুক লোড হচ্ছে...';
       document.getElementById('dm-price').textContent = '$--';
       document.getElementById('dm-binance-link').href = binanceTradeUrl(sym);
       document.getElementById('dm-ai-btn').onclick = () => runAiCheck(sym);
 
       try {
-        const res = await fetch('/coin-detail?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(selectedInterval));
+        const res = await fetch('/coin-detail?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(activeDetailTf));
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || 'Detail error');
 
         document.getElementById('dm-sub').textContent = d.interval + ' ক্যান্ডেল চার্ট • সোর্স: ' + d.source;
+        if (d.orderBook || d.funding) {
+          document.getElementById('dm-ob-box').style.display = 'block';
+          const ob = d.orderBook;
+          document.getElementById('dm-ob-src').textContent = ob ? ob.source : 'Spot';
+          const bp = ob ? ob.buyPressurePct : 50;
+          const sp = ob ? ob.sellPressurePct : 50;
+          document.getElementById('dm-ob-buy-bar').style.width = bp + '%';
+          document.getElementById('dm-ob-sell-bar').style.width = sp + '%';
+          document.getElementById('dm-ob-buy-txt').textContent = 'Buy চাপ: ' + bp + '%';
+          document.getElementById('dm-ob-sell-txt').textContent = 'Sell চাপ: ' + sp + '%';
+          const fb = document.getElementById('dm-funding-badge');
+          if (d.funding && d.funding.ratePct != null) {
+            fb.textContent = 'Funding: ' + (d.funding.ratePct >= 0 ? '+' : '') + d.funding.ratePct + '%';
+            fb.className = 'badge ' + (d.funding.ratePct >= 0.05 ? 'b-red' : d.funding.ratePct <= -0.02 ? 'b-green' : 'b-slate');
+          } else {
+            fb.textContent = 'Spot';
+            fb.className = 'badge b-slate';
+          }
+        }
         document.getElementById('dm-price').textContent = fmtPrice(d.price);
 
         const chgEl = document.getElementById('dm-24h-chg');
@@ -3797,6 +4000,76 @@ function renderDashboardHtml() {
           '</div>'
         );
       }).join('');
+    }
+
+    function setMoversTab(tab) {
+      activeMoversTab = tab;
+      ['gainers', 'losers', 'hot'].forEach((t) => {
+        document.getElementById('mv-' + t)?.classList.toggle('active', t === tab);
+      });
+      renderMovers();
+    }
+
+    function renderMovers() {
+      const box = document.getElementById('movers-list');
+      if (!box || !pulseData) return;
+      const list = pulseData[activeMoversTab] || [];
+      if (list.length === 0) {
+        box.textContent = 'ডেটা পাওয়া যায়নি।';
+        return;
+      }
+      box.innerHTML = list.slice(0, 8).map((c, idx) => {
+        const chg = Number(c.changePct || 0);
+        const volM = c.quoteVolume >= 1e6 ? ('$' + (c.quoteVolume / 1e6).toFixed(1) + 'M') : ('$' + Math.round((c.quoteVolume || 0) / 1e3) + 'K');
+        return (
+          '<div class="coin-row" data-detail-sym="' + c.symbol + '">' +
+            '<div><span class="sub">#' + (idx + 1) + '</span> <strong style="color:#fff;">' + c.symbol.replace('USDT', '') + '</strong> <span class="sub">Vol ' + volM + '</span></div>' +
+            '<div style="text-align:right;">' +
+              '<span style="font-weight:700;color:#fff;margin-right:8px;">' + fmtPrice(c.price) + '</span>' +
+              '<span class="badge ' + (chg >= 0 ? 'b-green' : 'b-red') + '">' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    function renderNews() {
+      const box = document.getElementById('news-list');
+      if (!box || !pulseData) return;
+      const items = pulseData.news || [];
+      if (items.length === 0) {
+        box.textContent = 'এই মুহূর্তে কোনো নিউজ লোড হয়নি।';
+        return;
+      }
+      document.getElementById('news-src-badge').textContent = items[0].source || 'RSS';
+      box.innerHTML = items.slice(0, 6).map((n) => (
+        '<div style="padding:7px 0;border-bottom:1px solid #1e293b;">' +
+          '<a href="' + n.link + '" target="_blank" rel="noopener" style="color:#e2e8f0;text-decoration:none;font-size:12px;font-weight:600;line-height:1.4;display:block;">' +
+            n.title.replace(/&/g, '&amp;').replace(/</g, '&lt;') + ' ↗' +
+          '</a>' +
+        '</div>'
+      )).join('');
+    }
+
+    async function loadMarketPulse() {
+      try {
+        const res = await fetch('/market-pulse');
+        const d = await res.json();
+        if (!d.ok) return;
+        pulseData = d;
+        if (d.fearGreed) {
+          const fg = document.getElementById('fng-badge');
+          fg.textContent = 'F&G: ' + d.fearGreed.value + ' (' + d.fearGreed.label + ')';
+          fg.className = 'badge ' + (d.fearGreed.value >= 55 ? 'b-green' : d.fearGreed.value <= 35 ? 'b-red' : 'b-amber');
+        }
+        if (d.breadth) {
+          const br = document.getElementById('breadth-badge');
+          br.textContent = (d.breadth.greenPct >= 50 ? '🟢 ' : '🔴 ') + d.breadth.greenPct + '% সবুজ';
+          br.className = 'badge ' + (d.breadth.greenPct >= 50 ? 'b-green' : 'b-red');
+        }
+        renderMovers();
+        renderNews();
+      } catch {}
     }
 
     function setScreenerFilter(f) {
@@ -4505,6 +4778,11 @@ function renderDashboardHtml() {
         addCoin(addItem.getAttribute('data-add-sym'));
         return;
       }
+      const dmTfBtn = e.target.closest('[data-dm-tf]');
+      if (dmTfBtn) {
+        openCoinDetail(activeDetailSymbol, dmTfBtn.getAttribute('data-dm-tf'));
+        return;
+      }
       const shareBtn = e.target.closest('[data-share-sig]');
       if (shareBtn) {
         const parts = shareBtn.getAttribute('data-share-sig').split('|');
@@ -4533,6 +4811,7 @@ function renderDashboardHtml() {
 
     applyLangUI();
     loadStatus(false);
+    loadMarketPulse();
     setInterval(() => {
       countdown -= 1;
       if (countdown <= 0) {
